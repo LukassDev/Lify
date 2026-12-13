@@ -21,6 +21,11 @@ usam `GET /download/:videoId?profile=standard`.
 - **Fallback:** quando o Innertube é ativado, falhas de resolução usam yt-dlp.
   Uma URL que devolve `403`/`410` antes do início da resposta é renovada uma vez,
   incluindo quando a URL original já veio do yt-dlp.
+  Enquanto o Innertube resolve a faixa, o servidor prepara a URL yt-dlp em
+  paralelo (limitada às mesmas quatro resoluções simultâneas em segundo plano).
+  Se um bloco posterior falhar, uma nova requisição pode reutilizar essa URL.
+  Isso ainda não produz uma transição sem interrupções: os formatos podem ser
+  diferentes e o player precisa reabrir a faixa na posição correspondente.
 - **Downloads diretos:** `/download/:videoId` usa sempre yt-dlp para baixar o
   áudio completo para um temporário no servidor. Só envia o arquivo ao app após
   o yt-dlp concluir com sucesso e o arquivo ser validado. Isso não altera o
@@ -81,7 +86,7 @@ CORS. Na web, o app usa essas rotas do backend; no mobile, continua usando
 
 ## Executar localmente
 
-Requer Node.js 22 ou superior.
+Requer Node.js 22 ou superior e FFmpeg com o codificador libx264 disponível no PATH (ou em `FFMPEG_PATH`). O canvas usa Innertube por padrão, independentemente do resolvedor de áudio, escolhendo vídeo MP4 até 480p quando disponível; se a resolução falhar, usa yt-dlp. Os clipes `/canvas/:videoId` são gerados a partir da metade do vídeo, com duração de até oito segundos. O FFmpeg acede ao vídeo pelo proxy local com suporte a Range e blocos Innertube limitados: normalmente não precisa transferir toda a primeira metade, embora possa precisar de metadados e fotogramas anteriores ao ponto de corte. O tempo depende do upstream e da codificação. Até seis clipes de até 16 MiB ficam em memória durante cinco minutos para evitar nova geração no loop. A geração é limitada e deixa capacidade de resolução para o áudio.
 
 ```powershell
 npm install

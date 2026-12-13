@@ -1,4 +1,4 @@
-import { FlatList } from 'react-native';
+import { FlatList, StyleSheet, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { EmptyState, IconButton, Screen, TrackRow } from '@/components';
 import { useHistory } from '@/features/library/useLibrary';
@@ -30,13 +30,13 @@ export default function RecentTracksScreen() {
           <TrackRow track={item} onPress={() => playQueue(tracks, index)} />
         )}
         ListEmptyComponent={
-          <EmptyState
-            loading={loading}
-            message={loading ? t('common.loading') : t('library.emptyHistory')}
-          />
+          loading ? null : <EmptyState message={t('library.emptyHistory')} />
         }
         showsVerticalScrollIndicator={false}
       />
+      {loading && tracks.length === 0 ? <View pointerEvents="none" style={s.loadingOverlay}><EmptyState loading message={t('common.loading')} /></View> : null}
     </Screen>
   );
 }
+
+const s = StyleSheet.create({ loadingOverlay: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' } });

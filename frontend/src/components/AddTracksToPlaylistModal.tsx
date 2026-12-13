@@ -89,7 +89,7 @@ export function AddTracksToPlaylistModal({ tracks, onClose }: {
         <Text style={s.hint}>{t('artist.choosePlaylist')}</Text>
 
         <View style={s.list}>
-          {!loaded ? <ActivityIndicator color="#C6E27A" style={s.loading} /> : null}
+          {!loaded ? <ActivityIndicator color={colors.accent} style={s.loading} /> : null}
           {loaded && playlists.length === 0 ? <Text style={s.hint}>{t('actions.noPlaylists')}</Text> : null}
           {loaded && playlists.length > 0 && filteredPlaylists.length === 0 ? <Text style={s.hint}>{t('search.noResults', { query })}</Text> : null}
           {filteredPlaylists.map((playlist) => (
@@ -98,7 +98,7 @@ export function AddTracksToPlaylistModal({ tracks, onClose }: {
               label={playlist.name}
               subtitle={t('library.playlistMeta', { count: playlist.trackCount })}
               leading={<Cover uri={playlist.customCoverUrl ?? playlist.coverUrl} size={48} radius={8} seed={playlist.name} icon="list" />}
-              right={addingId === playlist.id ? <ActivityIndicator size="small" color="#C6E27A" /> : undefined}
+              right={addingId === playlist.id ? <ActivityIndicator size="small" color={colors.accent} /> : undefined}
               disabled={busy}
               onPress={() => void addToPlaylist(playlist)}
             />

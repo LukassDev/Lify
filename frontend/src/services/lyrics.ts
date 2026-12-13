@@ -10,6 +10,7 @@ export interface LyricsLine {
 }
 
 export type Lyrics = ({ kind: 'synced'; lines: LyricsLine[] } | { kind: 'plain'; text: string }) & { source?: 'lrclib' | 'lyricfind' };
+export interface LyricsCandidate { id: number; title: string; artist: string; duration: number; lyrics: Lyrics }
 
 const normalize = (value: string) => value.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
 
@@ -73,9 +74,56 @@ export function activeLyricsLine(lines: LyricsLine[], position: number): number 
 const cache = new Map<string, { expires: number; lyrics: Lyrics | null }>();
 let retryAfter = 0;
 
+export async function searchLyricsCandidates(title: string, signal?: AbortSignal): Promise<LyricsCandidate[]> {
+  const q = title.trim();
+  if (!q) return [];
+  const params = new URLSearchParams({ q });
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (signal?.aborted) controller.abort();
+  signal?.addEventListener('abort', abort, { once: true });
+  const timeout = setTimeout(abort, 10000);
+  try {
+    const response = await fetch(`https://lrclib.net/api/search?${params}`, {
+      signal: controller.signal, headers: { 'Lrclib-Client': 'Lify v2.0.0 (https://github.com/lukassdev/lify)' },
+    });
+    if (!response.ok) throw new Error(`LRCLIB HTTP ${response.status}`);
+    const results: unknown = await response.json();
+    if (!Array.isArray(results)) return [];
+    return results.flatMap((item): LyricsCandidate[] => {
+    if (!item || typeof item.id !== 'number' || typeof item.trackName !== 'string'
+      || typeof item.artistName !== 'string' || item.instrumental) return [];
+    const lines = typeof item.syncedLyrics === 'string' ? parseLrc(item.syncedLyrics) : [];
+    const lyrics: Lyrics | null = lines.some((line) => line.text)
+      ? { kind: 'synced', lines, source: 'lrclib' }
+      : typeof item.plainLyrics === 'string' && item.plainLyrics.trim()
+        ? { kind: 'plain', text: item.plainLyrics.trim(), source: 'lrclib' }
+        : null;
+    return lyrics ? [{ id: item.id, title: item.trackName, artist: item.artistName,
+      duration: typeof item.duration === 'number' ? item.duration : 0, lyrics }] : [];
+    }).slice(0, 30);
+  } finally {
+    clearTimeout(timeout);
+    signal?.removeEventListener('abort', abort);
+  }
+}
+
 export async function fetchLyrics(query: LyricsQuery, signal?: AbortSignal, fallback?: (query: LyricsQuery, signal: AbortSignal) => Promise<Lyrics | null>): Promise<Lyrics | null> {
-  if (!normalize(query.title) || !normalize(query.artist) || !Number.isFinite(query.duration)
-    || query.duration < 1 || query.duration > 3600) return null;
+  if (!normalize(query.title)) return null;
+  if (!normalize(query.artist) || !Number.isFinite(query.duration) || query.duration < 1 || query.duration > 3600) {
+    const candidates = await searchLyricsCandidates(query.title, signal);
+    const parts = query.title.split(/\s+[-–—]\s+/);
+    const filenameArtist = !query.artist.trim() && parts.length === 2 ? normalizeLyricsMetadata(parts[0]) : '';
+    const title = normalizeLyricsMetadata(filenameArtist ? parts[1] : query.title);
+    const matches = candidates.filter((candidate) =>
+      normalizeLyricsMetadata(candidate.title) === title
+      && (!query.artist.trim() || normalizeLyricsMetadata(candidate.artist) === normalizeLyricsMetadata(query.artist))
+      && (!filenameArtist || normalizeLyricsMetadata(candidate.artist) === filenameArtist)
+      && (query.duration < 1 || Math.abs(candidate.duration - query.duration) <= 5));
+    const identities = new Set(matches.map((item) => normalizeLyricsMetadata(item.artist)));
+    if (identities.size !== 1) return null;
+    return matches.find((item) => item.lyrics.kind === 'synced')?.lyrics ?? matches[0]?.lyrics ?? null;
+  }
   const key = lyricsQueryKey(query);
   const cached = cache.get(key);
   if (cached && cached.expires > Date.now()) return cached.lyrics;
@@ -100,7 +148,7 @@ export async function fetchLyrics(query: LyricsQuery, signal?: AbortSignal, fall
       if (Date.now() < retryAfter) throw new Error('LRCLIB rate limited');
       const response = await fetch(`https://lrclib.net/api/get?${params}`, {
         signal: lrclibController.signal,
-        headers: { 'Lrclib-Client': 'Lify v1.2.2 (https://github.com/lukassdev/lify)' },
+        headers: { 'Lrclib-Client': 'Lify v2.0.0 (https://github.com/lukassdev/lify)' },
       });
       if (response.status === 429 || response.status === 503) {
         const wait = response.headers.get('Retry-After');
@@ -110,10 +158,10 @@ export async function fetchLyrics(query: LyricsQuery, signal?: AbortSignal, fall
       }
       if (!response.ok && response.status !== 404) throw new Error(`LRCLIB HTTP ${response.status}`);
       lyrics = response.status === 404 ? null : matchingLyrics(await response.json(), query);
-      if (!lyrics && response.status !== 429 && response.status !== 503) {
+      if ((!lyrics || lyrics.kind === 'plain') && response.status !== 429 && response.status !== 503) {
         const search = new URLSearchParams({ track_name: normalizeLyricsMetadata(query.title), artist_name: normalizeLyricsMetadata(query.artist) });
         const results = await fetch(`https://lrclib.net/api/search?${search}`, {
-          signal: lrclibController.signal, headers: { 'Lrclib-Client': 'Lify v1.2.2 (https://github.com/lukassdev/lify)' },
+          signal: lrclibController.signal, headers: { 'Lrclib-Client': 'Lify v2.0.0 (https://github.com/lukassdev/lify)' },
         });
         if (!results.ok) throw new Error(`LRCLIB search HTTP ${results.status}`);
         const candidates: unknown = await results.json();
@@ -121,7 +169,8 @@ export async function fetchLyrics(query: LyricsQuery, signal?: AbortSignal, fall
           const matches = candidates.filter((item) => matchingLyrics(item, query));
           matches.sort((a, b) => Number(Boolean(b.syncedLyrics)) - Number(Boolean(a.syncedLyrics))
             || Math.abs(a.duration - query.duration) - Math.abs(b.duration - query.duration));
-          lyrics = matchingLyrics(matches[0], query);
+          const better = matchingLyrics(matches[0], query);
+          if (better && (!lyrics || better.kind === 'synced')) lyrics = better;
         }
       }
     } catch (error) {
@@ -131,7 +180,20 @@ export async function fetchLyrics(query: LyricsQuery, signal?: AbortSignal, fall
       clearTimeout(lrclibTimeout);
       controller.signal.removeEventListener('abort', abortLrclib);
     }
-    if (!lyrics && fallback) lyrics = await fallback(query, controller.signal);
+    if (!lyrics && fallback) {
+      try { lyrics = await fallback(query, controller.signal); }
+      catch (error) {
+        if (controller.signal.aborted) throw error;
+        failure ??= error;
+      }
+    }
+    if (!lyrics && Date.now() >= retryAfter && !controller.signal.aborted) {
+      try { lyrics = await fetchLyrics({ title: query.title, artist: '', duration: 0 }, controller.signal); }
+      catch (error) {
+        if (controller.signal.aborted) throw error;
+        failure ??= error;
+      }
+    }
     if (controller.signal.aborted) throw new Error('Lyrics request aborted');
     if (!lyrics && failure) throw failure;
     if (cache.size >= 100) cache.delete(cache.keys().next().value!);

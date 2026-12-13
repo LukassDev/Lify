@@ -69,12 +69,12 @@ export function Library({ openCategory, openNonce }: { openCategory?: LibraryCat
   const [pinPosition, setPinPosition] = useState<{ x: number; y: number }>();
   const [artists, setArtists] = useState<CatalogArtist[]>([]);
   const isPlaylist = category === 'playlists';
-  const historyTracks = history.data.map(({ track }) => track);
-  const tracks = category === 'favorites'
-    ? favorites.data
-    : category === 'history'
-      ? historyTracks
-      : [...new Map([...favorites.data, ...historyTracks].map((track) => [track.id, track])).values()];
+  const historyTracks = useMemo(() => history.data.map(({ track }) => track), [history.data]);
+  const tracks = useMemo(() => {
+    if (category === 'favorites') return favorites.data;
+    if (category === 'history') return historyTracks;
+    return [...new Map([...favorites.data, ...historyTracks].map((track) => [track.id, track])).values()];
+  }, [category, favorites.data, historyTracks]);
   const artistNames = useMemo(() => {
     const counts = new Map<string, { name: string; count: number }>();
     history.data.forEach(({ track }, index) => {
@@ -264,10 +264,11 @@ export function Library({ openCategory, openNonce }: { openCategory?: LibraryCat
             </View>
           </>
         )}
-        ListEmptyComponent={<EmptyState loading={loading} message={loading ? t('common.loading') : emptyMessage} />}
+        ListEmptyComponent={loading ? null : <EmptyState message={emptyMessage} />}
         contentContainerStyle={[s.list, desktop && s.desktopList]}
         showsVerticalScrollIndicator={false}
       />
+      {loading && rows.length === 0 ? <View pointerEvents="none" style={s.loadingOverlay}><EmptyState loading message={t('common.loading')} /></View> : null}
       <ImportPlaylistModal
         visible={importing}
         onClose={() => setImporting(false)}
@@ -305,6 +306,7 @@ const s = StyleSheet.create({
   title: { color: colors.text, fontSize: 16, fontWeight: '700', flex: 1 },
   groupTitle: { color: colors.text, fontSize: font.md, fontWeight: '700', paddingHorizontal: spacing.md, paddingTop: spacing.md, paddingBottom: spacing.xs },
   desktopGroupTitle: { paddingHorizontal: 0 },
+  loadingOverlay: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
   list: { paddingBottom: spacing.xl },
   desktopList: { paddingHorizontal: spacing.lg },
   desktopLibraryTools: { minHeight: 48, marginTop: spacing.md, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.md },

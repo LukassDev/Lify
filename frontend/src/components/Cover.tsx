@@ -5,12 +5,12 @@ import type { IconName } from './Icon';
 import { ArtworkImage } from './ArtworkImage';
 
 /** Capa quadrada com fundo de reserva e fallback se a imagem falhar. */
-export function Cover({ uri, size, radius = r.sm, seed, icon = 'musical-notes', style }: {
-  uri?: string | null; size: number; radius?: number; seed?: string; icon?: IconName; style?: StyleProp<ViewStyle>;
+export function Cover({ uri, size, radius = r.sm, seed, icon = 'musical-notes', style, onError }: {
+  uri?: string | null; size: number; radius?: number; seed?: string; icon?: IconName; style?: StyleProp<ViewStyle>; onError?: () => void;
 }) {
   return (
     <View style={[{ width: size, height: size, borderRadius: radius, backgroundColor: seed ? tintFor(seed, 0.28) : colors.surfaceAlt }, s.box, style]}>
-      <ArtworkImage uri={uri} style={StyleSheet.absoluteFill} placeholderIcon={icon} />
+      <ArtworkImage uri={uri} style={StyleSheet.absoluteFill} placeholderIcon={icon} onUnavailable={onError} />
     </View>
   );
 }

@@ -101,6 +101,11 @@ export async function renamePlaylist(db: Db, id: number, name: string): Promise<
   await db.runAsync('UPDATE playlists SET name = ?, updated_at = ? WHERE id = ?', clean, Date.now(), id);
 }
 
+export async function setPlaylistDescription(db: Db, id: number, description: string): Promise<void> {
+  const clean = description.trim();
+  await db.runAsync('UPDATE playlists SET description = ?, updated_at = ? WHERE id = ?', clean || null, Date.now(), id);
+}
+
 export async function deletePlaylist(db: Db, id: number): Promise<void> {
   await db.runAsync('DELETE FROM playlists WHERE id = ?', id);
 }

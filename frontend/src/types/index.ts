@@ -7,7 +7,9 @@ export interface Track {
   sourceId: string; // videoId do YouTube ou URI local do arquivo
   title: string;
   artist: string;
+  artistChannels?: { name: string; id: string }[];
   album: string | null;
+  genre?: string | null;
   durationSec: number | null;
   artworkUrl: string;
 }
@@ -38,6 +40,8 @@ export interface AppSettings {
   language: 'pt' | 'en';
   repeatMode: RepeatMode;
   historyEnabled: boolean;
+  lyricsSeekEnabled: boolean;
+  homeStatsVisible: boolean;
   autoBackupIntervalDays: 0 | 1 | 7 | 30;
   lastAutoBackupAt: number | null;
   customStreamServerUrl: string;
@@ -47,6 +51,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   language: 'pt',
   repeatMode: 'off',
   historyEnabled: true,
+  lyricsSeekEnabled: true,
+  homeStatsVisible: true,
   autoBackupIntervalDays: 0,
   lastAutoBackupAt: null,
   customStreamServerUrl: '',

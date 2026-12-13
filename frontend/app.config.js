@@ -11,5 +11,5 @@ module.exports = {
     googleIosClientId,
   },
   // Android autolinks the SDK. iOS additionally needs the reversed OAuth URL scheme.
-  plugins: [...expo.plugins, ...(iosUrlScheme ? [['@react-native-google-signin/google-signin', { iosUrlScheme }]] : [])],
+  plugins: [...expo.plugins, './plugins/withTermux', ...(iosUrlScheme ? [['@react-native-google-signin/google-signin', { iosUrlScheme }]] : [])],
 };

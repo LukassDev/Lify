@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Linking, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import Constants from 'expo-constants';
+import { expo as appConfig } from '../../app.json';
 import * as Clipboard from 'expo-clipboard';
 import { Button, Icon, type IconName } from '@/components';
 import { useSettings } from '@/features/settings/useSettings';
@@ -10,6 +11,7 @@ import { t, useTranslation } from '@/i18n';
 import { colors, font, layout, radius, spacing } from '@/theme/tokens';
 import { Dialog } from '@/components/Overlays';
 import { showToast } from '@/components/overlay/ToastHost';
+import { ensureTermuxServer, TERMUX_SERVER_URL } from '@/services/termux';
 
 const ANDROID_SIGNING_SHA1 = 'BC:58:FF:31:6C:E8:A0:DA:A8:37:54:8E:82:83:5E:FF:63:73:99:32';
 
@@ -32,6 +34,8 @@ export default function Settings() {
     clearHistory,
   } = useSettings();
   const [customServerUrl, setCustomServerUrl] = useState(settings.customStreamServerUrl);
+  const [termuxBusy, setTermuxBusy] = useState(false);
+  const [termuxMessage, setTermuxMessage] = useState<string | null>(null);
   const [showExportOptions, setShowExportOptions] = useState(false);
   const [showDriveGuide, setShowDriveGuide] = useState(false);
   const [showSync, setShowSync] = useState(false);
@@ -41,6 +45,19 @@ export default function Settings() {
     origin: Platform.OS === 'web' ? window.location.origin : '',
     package: Constants.expoConfig?.android?.package ?? 'com.lify.app',
   }).split('\n');
+
+  const useTermuxServer = async () => {
+    setTermuxBusy(true);
+    setTermuxMessage(null);
+    try {
+      setCustomServerUrl(TERMUX_SERVER_URL);
+      await saveCustomServer(TERMUX_SERVER_URL);
+      await ensureTermuxServer();
+      setTermuxMessage(t('termux.ready'));
+    } catch (error) {
+      setTermuxMessage(error instanceof Error ? error.message : t('termux.unavailable'));
+    } finally { setTermuxBusy(false); }
+  };
 
   const copySigningSha1 = async () => {
     try {
@@ -63,6 +80,13 @@ export default function Settings() {
         <Text style={s.hint}>{t('settings.audioQualityStandard')}</Text>
         <ToggleRow icon="time-outline" label={t('settings.history')} hint={t('settings.historyHint')}
           value={settings.historyEnabled} onChange={(v) => update('historyEnabled', v)} />
+        <ToggleRow icon="musical-notes-outline" label={t('settings.lyricsSeek')} hint={t('settings.lyricsSeekHint')}
+          value={settings.lyricsSeekEnabled} onChange={(v) => update('lyricsSeekEnabled', v)} />
+      </Section>
+
+      <Section title={t('settings.home')}>
+        <ToggleRow icon="bar-chart-outline" label={t('settings.homeStats')} hint={t('settings.homeStatsHint')}
+          value={settings.homeStatsVisible} onChange={(v) => update('homeStatsVisible', v)} />
       </Section>
 
       <Section title={t('settings.server')} hint={t('settings.serverHint')}>
@@ -87,23 +111,14 @@ export default function Settings() {
           <Text accessibilityRole="text" style={s.serverSaved}>{t('settings.serverSelected')}</Text>
         ) : null}
         <Text style={s.hint}>{t('settings.serverCustomHint')}</Text>
+        {Platform.OS === 'android' ? <>
+          <Button label={t('termux.use')} variant="secondary" onPress={useTermuxServer} loading={termuxBusy} disabled={busy || termuxBusy} />
+          <Text style={s.hint}>{t('termux.hint')}</Text>
+          {termuxMessage ? <Text accessibilityRole="text" style={s.hint}>{termuxMessage}</Text> : null}
+        </> : null}
       </Section>
 
       <Section title={t('settings.backup')} hint={t(Platform.OS === 'web' ? 'settings.webBackupHint' : 'settings.backupHint')}>
-        <Text style={s.label}>{t('settings.autoBackupInterval')}</Text>
-        {([0, 1, 7, 30] as const).map((days) => (
-          <RadioRow
-            key={days}
-            label={t(`settings.autoBackupInterval.${days}`)}
-            selected={settings.autoBackupIntervalDays === days}
-            onPress={() => void update('autoBackupIntervalDays', days)}
-          />
-        ))}
-        {settings.lastAutoBackupAt ? (
-          <Text style={s.hint}>{t('settings.lastAutoBackup', {
-            date: new Date(settings.lastAutoBackupAt).toLocaleString(),
-          })}</Text>
-        ) : null}
         <Button icon="share-outline" label={t('settings.export')} onPress={() => setShowExportOptions(true)} disabled={busy} />
         <Button icon="download-outline" variant="secondary" label={t('settings.import')} onPress={doImport} disabled={busy} />
       </Section>
@@ -118,7 +133,7 @@ export default function Settings() {
 
       {message ? <Text style={s.msg}>{message}</Text> : null}
 
-      <Text style={s.version}>Lify · {t('settings.version', { version: Constants.expoConfig?.version ?? '1.2.2' })}</Text>
+      <Text style={s.version}>Lify · {t('settings.version', { version: Constants.expoConfig?.version ?? appConfig.version })}</Text>
     </ScrollView>
     <Dialog visible={showSync} onClose={() => setShowSync(false)} title="Sync">
       <ScrollView

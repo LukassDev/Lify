@@ -10,16 +10,21 @@ export function useFocusLoad<T>(loader: () => Promise<T>, initial: T) {
   const [error, setError] = useState<string | null>(null);
 
   const loaderRef = useRef(loader);
+  const requestId = useRef(0);
   loaderRef.current = loader; // sempre a versão mais recente (ex.: depende de um id)
 
   const reload = useCallback(async () => {
+    const request = ++requestId.current;
     try {
-      setData(await loaderRef.current());
-      setError(null);
+      const result = await loaderRef.current();
+      if (request === requestId.current) {
+        setData(result);
+        setError(null);
+      }
     } catch (e) {
-      setError(e instanceof Error ? e.message : t('common.error'));
+      if (request === requestId.current) setError(e instanceof Error ? e.message : t('common.error'));
     } finally {
-      setLoading(false);
+      if (request === requestId.current) setLoading(false);
     }
   }, []);
 

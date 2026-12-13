@@ -6,6 +6,7 @@ import { t } from '@/i18n';
 import { prepareDownloadedLyrics } from '@/services/trackLyrics';
 import { removeLyrics, saveLyrics } from '@/database/repositories/lyrics';
 import { createWebFileId, deleteWebFile, getWebFile, getWebFileUrl, saveWebFile } from '@/storage/webFiles';
+import { saveDownloadArtwork } from '@/services/downloadArtwork';
 export interface DownloadProgress {
   fraction: number | null;
   bytesWritten: number;
@@ -106,6 +107,7 @@ export function startTrackDownload(
     const state = await getTrackDownloadState(track.id);
     if (cancelled) throw new DownloadCancelledError();
     if (state.status === 'available' && !force) {
+      void saveDownloadArtwork(track.artworkUrl).catch(() => {});
       const lyrics = await prepareDownloadedLyrics(track, controller.signal);
       if (cancelled) throw new DownloadCancelledError();
       if (lyrics) await saveLyrics(await getDeviceDb(), track.id, lyrics);
@@ -173,6 +175,7 @@ export function startTrackDownload(
       }
     }
     useDownloadedTracksStore.getState().setDownloaded(track.id, true);
+    void saveDownloadArtwork(track.artworkUrl).catch(() => {});
     return { localPath, alreadyDownloaded: false };
   })().catch((error: unknown) => {
     if (cancelled || (error instanceof DOMException && error.name === 'AbortError')) {

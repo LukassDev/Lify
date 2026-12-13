@@ -1,6 +1,7 @@
 import { getDb, playlistsRepo } from '@/database';
 import type { Track } from '@/types';
 import { createLocalTrack } from '@/utils/localTrack';
+import { enrichSavedTrackArtists } from '@/services/trackMetadata';
 import { createWebFileId, saveWebFile, pickWebFiles, deleteWebFile } from './webFiles';
 
 export type LocalAudioImportResult =
@@ -23,6 +24,7 @@ export async function importLocalAudioToPlaylist(playlistId: number): Promise<Lo
     }
 
     const added = await playlistsRepo.addTracksToPlaylist(await getDb(), playlistId, tracks);
+    void enrichSavedTrackArtists().catch((error: unknown) => console.warn('[metadata] Could not inspect saved tracks', error));
     return { status: 'imported', added, skipped: tracks.length - added };
   } catch (error) {
     await Promise.all(savedIds.map((id) => deleteWebFile(id)));

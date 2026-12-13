@@ -1,4 +1,4 @@
-import { createElement, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { FlatList, Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { EmptyState } from '../EmptyState';
@@ -11,39 +11,36 @@ import { playQueue } from '@/services/audio/controller';
 import { selectCurrentTrack, usePlayerStore } from '@/services/audio/store';
 import type { Track } from '@/types';
 import { colors, font, radius, spacing } from '@/theme/tokens';
-import { BrowseCategory, GENRE_PLACEHOLDERS } from './BrowseCategory';
 import { ArtworkImage } from '../ArtworkImage';
-import type { TKey } from '@/i18n';
+import { catalog, type ArtistCollectionItem } from '@/services/catalog';
 
-const CATEGORY_COLORS = ['#248fcf', '#7811b3', '#a1727e', '#6eaf78', '#58428b', '#21b47a', '#8158e6', '#db6953'];
-const desktopBrowseGridStyle: CSSProperties = {
-  display: 'grid',
-  gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))',
-  gap: spacing.md,
-  width: '100%',
-};
-
-export function Search() {
+export function Search({ autoFocus = false }: { autoFocus?: boolean }) {
   const { width } = useWindowDimensions();
   const desktop = Platform.OS === 'web' && width >= 1024;
-  const columnsCount = 2;
   const { genre } = useLocalSearchParams<{ genre?: string }>();
   const router = useRouter();
   const { query, setQuery, results, artists, artistError, suggestions, loading, error, searched, submit, clear } = useSearch();
   const current = usePlayerStore(selectCurrentTrack);
   const [menuTrack, setMenuTrack] = useState<Track | null>(null);
+  const [kind, setKind] = useState<'song' | 'artist' | 'album' | 'playlist' | 'video'>('song');
+  const [collections, setCollections] = useState<ArtistCollectionItem[]>([]);
+  const [videos, setVideos] = useState<Track[]>([]);
+  const [extraLoading, setExtraLoading] = useState(false);
+  const [extraError, setExtraError] = useState(false);
+  useEffect(() => {
+    let active = true;
+    if (!searched || !query.trim() || kind === 'song' || kind === 'artist') return;
+    setCollections([]); setVideos([]); setExtraError(false); setExtraLoading(true);
+    const request = kind === 'video' ? catalog.searchVideos(query) : catalog.searchCollections(query, kind);
+    void request.then((items) => {
+      if (!active) return;
+      if (kind === 'video') setVideos(items as Track[]);
+      else setCollections(items as ArtistCollectionItem[]);
+    }).catch(() => { if (active) setExtraError(true); }).finally(() => { if (active) setExtraLoading(false); });
+    return () => { active = false; };
+  }, [kind, query, searched]);
   const [menuPosition, setMenuPosition] = useState<{ x: number; y: number }>();
   const lastRouteGenre = useRef<string | null>(null);
-  const categories: { key: TKey; title: string }[] = [
-    { key: 'genre.pop', title: t('genre.pop') },
-    { key: 'genre.rock', title: t('genre.rock') },
-    { key: 'genre.hiphop', title: t('genre.hiphop') },
-    { key: 'genre.electronic', title: t('genre.electronic') },
-    { key: 'genre.jazz', title: t('genre.jazz') },
-    { key: 'genre.classical', title: t('genre.classical') },
-    { key: 'genre.jpop', title: t('genre.jpop') },
-    { key: 'genre.mpb', title: t('genre.mpb') },
-  ];
   const browse = !searched && query.trim().length === 0 && suggestions.length === 0;
 
   useEffect(() => {
@@ -73,6 +70,7 @@ export function Search() {
         <Text style={[s.searchIcon, desktop && s.desktopSearchIcon]}>⌕</Text>
         <TextInput
           nativeID="lify-search-input"
+          autoFocus={autoFocus}
           value={query}
           onChangeText={setQuery}
           onSubmitEditing={() => {
@@ -90,6 +88,15 @@ export function Search() {
         ) : null}
       </View>
 
+      {searched ? <ScrollView horizontal showsHorizontalScrollIndicator={false} style={s.typeBar} contentContainerStyle={s.typeBarContent}>
+        {(['song', 'artist', 'album', 'playlist', 'video'] as const).map((value) => (
+          <Pressable key={value} onPress={() => setKind(value)} accessibilityRole="button"
+            accessibilityState={{ selected: kind === value }} style={[s.typeChip, kind === value && s.typeChipSelected]}>
+            <Text style={[s.typeChipText, kind === value && s.typeChipTextSelected]}>{t(`search.type.${value}` as const)}</Text>
+          </Pressable>
+        ))}
+      </ScrollView> : null}
+
       {suggestions.length && !searched ? (
         <View style={[s.suggestions, desktop && s.desktopContentPadding]}>
           {suggestions.map((suggestion) => (
@@ -103,47 +110,24 @@ export function Search() {
           ))}
         </View>
       ) : browse ? (
-        desktop ? (
-          <ScrollView
-            contentContainerStyle={s.desktopBrowseContent}
-            showsVerticalScrollIndicator={false}
-          >
-            <Text style={s.browseTitle}>{t('search.browse')}</Text>
-            {createElement(
-              'div',
-              { style: desktopBrowseGridStyle },
-              ...categories.map((item, index) => (
-                <BrowseCategory
-                  key={item.key}
-                  title={item.title}
-                  color={CATEGORY_COLORS[index % CATEGORY_COLORS.length]}
-                  imageSource={GENRE_PLACEHOLDERS[item.key]}
-                  desktop
-                  onPress={() => submit(item.title)}
-                />
-              )),
-            )}
-          </ScrollView>
-        ) : (
-          <FlatList
-            key={`browse-${columnsCount}`}
-            data={categories}
-            numColumns={columnsCount}
-            keyExtractor={(item) => item.key}
-            renderItem={({ item, index }) => (
-              <BrowseCategory
-                title={item.title}
-                color={CATEGORY_COLORS[index % CATEGORY_COLORS.length]}
-                imageSource={GENRE_PLACEHOLDERS[item.key]}
-                onPress={() => submit(item.title)}
-              />
-            )}
-            contentContainerStyle={s.browseContent}
-            columnWrapperStyle={s.columns}
-            ListHeaderComponent={<Text style={s.browseTitle}>{t('search.browse')}</Text>}
-            showsVerticalScrollIndicator={false}
-          />
-        )
+        null
+      ) : kind === 'artist' ? (
+        <FlatList data={artists} keyExtractor={(item) => item.id}
+          renderItem={({ item }) => <Pressable accessibilityRole="button" onPress={() => router.push({ pathname: '/artist/[id]', params: { id: item.id, name: item.name } })} style={s.categoryRow}>
+            <ArtworkImage uri={item.imageUrl} style={s.categoryImage} /><Text style={s.categoryTitle}>{item.name}</Text>
+          </Pressable>}
+          ListEmptyComponent={<EmptyState loading={loading} message={artistError ?? t('search.startTyping')} />} />
+      ) : kind === 'album' || kind === 'playlist' ? (
+        <FlatList data={collections} keyExtractor={(item) => item.id}
+          renderItem={({ item }) => <Pressable accessibilityRole="button" onPress={() => router.push({ pathname: '/collection/[id]', params: { id: item.id, kind } })} style={s.categoryRow}>
+            <ArtworkImage uri={item.imageUrl} style={s.categoryImage} /><View style={{ flex: 1 }}><Text style={s.categoryTitle}>{item.title}</Text><Text style={s.categorySubtitle}>{item.subtitle}</Text></View>
+          </Pressable>}
+          ListEmptyComponent={<EmptyState loading={extraLoading} message={extraError ? t('search.failed') : t('search.noResults', { query })} />} />
+      ) : kind === 'video' ? (
+        <FlatList data={videos} keyExtractor={(item) => item.id}
+          renderItem={({ item, index }) => <TrackRow track={item} active={item.id === current?.id}
+            onPress={() => void playQueue(videos, index)} onMore={(position) => { setMenuTrack(item); setMenuPosition(position); }} />}
+          ListEmptyComponent={<EmptyState loading={extraLoading} message={extraError ? t('search.failed') : t('search.noResults', { query })} />} />
       ) : (
         <FlatList
           key="results"
@@ -205,6 +189,16 @@ export function Search() {
 }
 
 const s = StyleSheet.create({
+  typeBar: { flexGrow: 0, flexShrink: 0, height: 48 },
+  typeBarContent: { alignItems: 'center', paddingHorizontal: spacing.md, paddingBottom: spacing.sm, gap: spacing.sm },
+  typeChip: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: radius.pill, backgroundColor: colors.surfaceAlt },
+  typeChipSelected: { backgroundColor: colors.accent },
+  typeChipText: { color: colors.text, fontSize: font.sm, fontWeight: '600' },
+  typeChipTextSelected: { color: colors.accentText },
+  categoryRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingHorizontal: spacing.md, paddingVertical: spacing.sm },
+  categoryImage: { width: 52, height: 52, borderRadius: radius.sm },
+  categoryTitle: { color: colors.text, fontSize: font.md, fontWeight: '700', flexShrink: 1 },
+  categorySubtitle: { color: colors.textMuted, fontSize: font.sm, marginTop: 4 },
   container: { flex: 1, backgroundColor: colors.bg },
   desktopContainer: { backgroundColor: colors.surface },
   searchBox: { minHeight: 54, flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginHorizontal: spacing.md, marginTop: spacing.sm, marginBottom: spacing.md, paddingHorizontal: spacing.md, backgroundColor: colors.text, borderRadius: radius.sm },

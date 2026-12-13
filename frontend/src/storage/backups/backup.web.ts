@@ -6,6 +6,7 @@ import {
 import { getDb, runMigrations } from '@/database/client';
 import { LATEST_VERSION } from '@/database/migrations';
 import { copyAllData } from './copyData';
+import { waitForListeningWrites } from '@/services/audio/listeningStats';
 import { downloadRestoreMode } from './downloadRestore';
 import { portableBackupFileName } from './fileNames';
 import { getWebFile, listWebFiles, saveWebFile, createWebFileId, deleteWebFile, downloadBlob, pickWebFiles } from '@/storage/webFiles';
@@ -397,6 +398,7 @@ export async function importFromBytes(
     }
     const safety = await createPortableBackupFile('lify-safety-backup');
     const db = await getDb();
+    await waitForListeningWrites();
     await restoreDeviceDownloads(incoming, () => copyAllData(incoming, db));
     return { status: 'ok', safetyBackupUri: safety.uri };
   } finally {

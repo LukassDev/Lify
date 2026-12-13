@@ -29,7 +29,7 @@ function database() {
 }
 
 async function track(db: Db, id = 'youtube:one', source = 'youtube', sourceId = 'one') {
-  await db.runAsync('INSERT INTO tracks VALUES (?, ?, ?, ?, ?, NULL, NULL, ?)', id, source, sourceId, 'Song', 'Artist', 'https://example.com/cover.jpg');
+  await db.runAsync('INSERT INTO tracks (id,source,source_id,title,artist,album,duration_sec,artwork_url) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?)', id, source, sourceId, 'Song', 'Artist', 'https://example.com/cover.jpg');
 }
 
 test('legacy downloads migrate once and a retry cannot overwrite newer device paths', async () => {
@@ -131,6 +131,28 @@ test('failed restore rolls back shared data and revision guard runs before delet
     await assert.rejects(copyAllData(source.db, target.db, async () => { throw new Error('local changed'); }), /local changed/);
     assert.equal((await target.db.getAllAsync('SELECT * FROM tracks')).length, 1);
   } finally { source.raw.close(); target.raw.close(); }
+});
+
+test('migration repairs missing uniqueness constraints without losing listening totals', async () => {
+  const { db, raw } = database();
+  try {
+    await runMigrations(db);
+    await track(db);
+    raw.exec(`DROP TABLE listening_events;
+      CREATE TABLE listening_events (id INTEGER PRIMARY KEY, track_id TEXT NOT NULL, occurred_at INTEGER NOT NULL, seconds REAL NOT NULL, plays INTEGER NOT NULL);
+      INSERT INTO listening_events VALUES (1, 'youtube:one', 60000, 30, 2), (2, 'youtube:one', 60000, 45, 1);
+      DROP TABLE track_artists;
+      CREATE TABLE track_artists (track_id TEXT NOT NULL, name TEXT NOT NULL, position INTEGER NOT NULL, artist_id TEXT, image_url TEXT);
+      INSERT INTO track_artists VALUES ('youtube:one', 'Artist', 0, NULL, NULL), ('youtube:one', 'Artist', 1, NULL, NULL);
+      PRAGMA user_version = 15;`);
+    await runMigrations(db);
+    await db.runAsync(`INSERT INTO listening_events(track_id, occurred_at, seconds, plays) VALUES (?, ?, ?, ?)
+      ON CONFLICT(track_id, occurred_at) DO UPDATE SET seconds = MAX(seconds, excluded.seconds)`, 'youtube:one', 60000, 50, 0);
+    await db.runAsync(`INSERT INTO track_artists(track_id, name, position) VALUES (?, ?, ?)
+      ON CONFLICT(track_id, name) DO UPDATE SET position = excluded.position`, 'youtube:one', 'Artist', 2);
+    assert.deepEqual({ ...raw.prepare('SELECT seconds, plays FROM listening_events').get() }, { seconds: 50, plays: 2 });
+    assert.equal(raw.prepare('SELECT COUNT(*) AS count FROM track_artists').get()?.count, 1);
+  } finally { raw.close(); }
 });
 
 test('unseen remote versions always require conflict resolution, including first connection', () => {

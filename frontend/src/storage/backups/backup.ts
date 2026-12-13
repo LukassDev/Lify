@@ -7,6 +7,7 @@ import { strFromU8, strToU8, Unzip, UnzipInflate, UnzipPassThrough, Zip, ZipPass
 import { getDb, runMigrations } from '@/database/client';
 import { LATEST_VERSION } from '@/database/migrations';
 import { copyAllData } from './copyData';
+import { waitForListeningWrites } from '@/services/audio/listeningStats';
 import { downloadRestoreMode } from './downloadRestore';
 import { AUTO_BACKUP_FILE_NAME, portableBackupFileName } from './fileNames';
 import { t } from '@/i18n';
@@ -546,6 +547,7 @@ export async function importFromBytes(
     }
     const safety = await createPortableBackupFile();
     const db = await getDb();
+    await waitForListeningWrites();
     await restoreDeviceDownloads(incoming, () => copyAllData(incoming, db));
     return { status: 'ok', safetyBackupUri: safety.uri };
   } finally {

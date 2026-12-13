@@ -1,8 +1,10 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { Track } from '@/types';
+import { isMissingArtist } from '@/utils/artist';
 import { t } from '@/i18n';
 import { colors, font, spacing } from '@/theme/tokens';
 import { ArtworkImage } from '../ArtworkImage';
+import { ScrollingTitle } from '../ScrollingTitle';
 
 export function PlaylistTrack({ track, active, onPress, onMore }: {
   track: Track;
@@ -15,8 +17,8 @@ export function PlaylistTrack({ track, active, onPress, onMore }: {
       <Pressable accessibilityRole="button" onPress={onPress} style={s.play}>
         <View style={s.imageWrap}><ArtworkImage uri={track.artworkUrl} style={s.image} /></View>
         <View style={s.content}>
-          <Text numberOfLines={1} style={[s.title, active && s.active]}>{track.title}</Text>
-          <Text numberOfLines={1} style={s.artist}>{track.artist}</Text>
+          <ScrollingTitle text={track.title} style={[s.title, active && s.active]} />
+          <Text numberOfLines={1} style={s.artist}>{isMissingArtist(track.artist) ? t('artist.unknown') : track.artist}</Text>
         </View>
       </Pressable>
       <Pressable accessibilityRole="button" accessibilityLabel={t('trackRow.moreOptions')} onPress={onMore} hitSlop={12} style={s.more}>

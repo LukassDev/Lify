@@ -8,7 +8,6 @@ export function usePlayer() {
   const track = usePlayerStore(selectCurrentTrack);
   const status = usePlayerStore((s) => s.status);
   const error = usePlayerStore((s) => s.error);
-  const queue = usePlayerStore((s) => s.queue);
   const repeat = usePlayerStore((s) => s.repeat);
   const shuffle = usePlayerStore((s) => s.shuffle);
   const favoritesVersion = useFavoriteFeedbackStore((s) => s.favoritesVersion);
@@ -24,5 +23,5 @@ export function usePlayer() {
     setFavorite(await toggleFavoriteWithFeedback(track));
   };
 
-  return { track, status, error, queue, repeat, shuffle, favorite, toggleFavorite };
+  return { track, status, error, repeat, shuffle, favorite, toggleFavorite };
 }

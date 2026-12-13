@@ -1,29 +1,36 @@
 import { useEffect, useState } from 'react';
-import { FlatList, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { FlatList, Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ArtworkImage, EmptyState, Icon, IconButton, TrackRow } from '@/components';
 import { AddTracksToPlaylistModal } from '@/components/AddTracksToPlaylistModal';
-import { catalog } from '@/services/catalog';
-import type { ArtistProfile, CatalogArtist } from '@/services/catalog/types';
+import { findCreditedArtist } from '@/services/catalog/libraryCollections';
+import { matchesArtistName } from '@/services/catalog/artistNames';
+import { getDb, tracksRepo } from '@/database';
+import { artistCredits } from '@/features/stats/stats';
+import { catalog, resolveArtist } from '@/services/catalog';
+import type { ArtistProfile } from '@/services/catalog/types';
 import { t, useTranslation } from '@/i18n';
 import { playQueue } from '@/services/audio/controller';
+import { openTrackRadio } from '@/services/audio/radio';
 import { colors, font, layout, radius, spacing } from '@/theme/tokens';
 import { Slider } from '@/components/spotify-clone/Slider';
 import type { CardItem } from '@/components/spotify-clone/Card';
 import { FullscreenOverlay } from '@/components/Overlays';
+import { showToast } from '@/components/overlay';
+import { shareContent } from '@/services/shareContent';
+import { useArtistBiography } from '@/services/artistBiography';
 
 const HERO_HEIGHT = 370;
 const INITIAL_TRACK_COUNT = 5;
 
 export default function ArtistScreen() {
-  useTranslation();
-  const { id, name } = useLocalSearchParams<{ id: string; name?: string }>();
+  const language = useTranslation();
+  const { id, name, videoId, fromStats } = useLocalSearchParams<{ id: string; name?: string; videoId?: string; fromStats?: string }>();
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const [profile, setProfile] = useState<ArtistProfile | null>(null);
-  const [candidates, setCandidates] = useState<CatalogArtist[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
@@ -31,11 +38,11 @@ export default function ArtistScreen() {
   const [showAllTracks, setShowAllTracks] = useState(false);
   const [showAddTracks, setShowAddTracks] = useState(false);
   const [descriptionExpanded, setDescriptionExpanded] = useState(false);
+  const biography = useArtistBiography(profile?.name ?? '', profile?.id, profile?.description ?? '', language);
 
   useEffect(() => {
     let active = true;
     setProfile(null);
-    setCandidates([]);
     setLoading(true);
     setError(null);
     setFailedArtistId(null);
@@ -44,6 +51,28 @@ export default function ArtistScreen() {
 
     const load = async () => {
       try {
+        if (fromStats === '1' && name) {
+          const artist = await findCreditedArtist(name, videoId, id === 'search' ? undefined : id).catch(() => null);
+          const result = artist && await catalog.getArtist(artist.id).catch(() => null);
+          if (!active) return;
+          if (result?.tracks.length) {
+            setProfile(result);
+            return;
+          }
+          const db = await getDb();
+          const artistId = result?.id ?? artist?.id;
+          const rows = await db.getAllAsync<tracksRepo.TrackRow & { matched: number; identified: number }>(`SELECT t.*,
+            EXISTS(SELECT 1 FROM track_artists a WHERE a.track_id = t.id AND a.artist_id = ?) AS matched,
+            EXISTS(SELECT 1 FROM track_artists a WHERE a.track_id = t.id AND a.artist_id IS NOT NULL) AS identified
+            FROM tracks t ORDER BY t.title`, artistId ?? null);
+          const tracks = rows.filter(row => row.matched || ((!artistId || !row.identified)
+            && artistCredits(row.artist).some(credit => matchesArtistName(credit, name)))).map(tracksRepo.rowToTrack);
+          if (!active) return;
+          setProfile(result ? { ...result, tracks } : { id: artistId ?? '', name, subtitle: '', imageUrl: artist?.imageUrl ?? null,
+            description: '', tracks, albums: [], singles: [], eps: [], playlists: [], relatedArtists: [] });
+          return;
+        }
+
         if (id !== 'search') {
           const result = await catalog.getArtist(id);
           if (active) setProfile(result);
@@ -55,14 +84,11 @@ export default function ArtistScreen() {
           setError(t('artist.notFound'));
           return;
         }
-        const results = await catalog.searchArtists(query);
+        const artist = await resolveArtist(query, videoId);
         if (!active) return;
-        const exact = results.filter((artist) => artist.name.toLocaleLowerCase() === query.toLocaleLowerCase());
-        if (exact.length === 1) {
-          const result = await catalog.getArtist(exact[0].id);
+        if (artist) {
+          const result = await catalog.getArtist(artist.id);
           if (active) setProfile(result);
-        } else if (results.length) {
-          setCandidates(results);
         } else {
           setError(t('artist.notFound'));
         }
@@ -78,12 +104,11 @@ export default function ArtistScreen() {
 
     void load();
     return () => { active = false; };
-  }, [id, name, retry]);
+  }, [id, name, videoId, fromStats, retry]);
 
   const openArtist = async (artistId: string) => {
     setLoading(true);
     setError(null);
-    setCandidates([]);
     setFailedArtistId(artistId);
     try {
       setProfile(await catalog.getArtist(artistId));
@@ -120,11 +145,12 @@ export default function ArtistScreen() {
     },
   }));
 
+  const banner = profile?.bannerUrl ?? profile?.imageUrl;
   const header = profile ? (
     <>
       <View style={s.hero}>
-        {profile.imageUrl ? (
-          <ArtworkImage uri={profile.imageUrl} style={s.heroImage} />
+        {banner ? (
+          <ArtworkImage uri={banner} style={s.heroImage} />
         ) : (
           <View style={[s.heroImage, s.heroPlaceholder]}>
             <Icon name="person" size={104} color="rgba(255,255,255,0.52)" />
@@ -137,7 +163,7 @@ export default function ArtistScreen() {
         />
         <View style={[s.heroCopy, { paddingTop: insets.top + 76 }]}>
           <Text style={s.artistLabel}>{t('artist.profile')}</Text>
-          <Text accessibilityRole="header" style={s.name}>{profile.name}</Text>
+          <Text accessibilityRole="header" style={s.name}>{profile.handle ?? profile.name}</Text>
         </View>
       </View>
       <View style={s.profileContent}>
@@ -153,7 +179,22 @@ export default function ArtistScreen() {
             <Icon name="play" size={26} color={colors.accentText} />
           </Pressable>
           <Text style={s.sectionTitle}>{t('artist.topTracks')}</Text>
+          <IconButton icon="share-outline" label={t('actions.share')} disabled={!profile.id}
+            onPress={() => void shareContent(profile.name, profile.name,
+              `https://music.youtube.com/${profile.id.startsWith('UC') ? 'channel' : 'browse'}/${encodeURIComponent(profile.id)}`)
+              .then((result) => { if (result === 'copied') showToast(t('actions.linkCopied')); })
+              .catch((error: unknown) => showToast(error instanceof Error ? error.message : t('common.error'), { icon: 'warning-outline' }))} />
         </View>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t('radio.artist')}
+          disabled={!profile.tracks.length}
+          onPress={() => { const seed = profile.tracks[0]; if (seed) openTrackRadio(seed, () => router.push('/mix'), `${t('radio.artist')} · ${profile.name}`); }}
+          style={({ pressed }) => [s.addTracksButton, (pressed || !profile.tracks.length) && s.addTracksButtonDimmed]}
+        >
+          <Icon name="radio-outline" size={18} color={colors.textMuted} />
+          <Text style={s.addTracksLabel}>{t('radio.artist')}</Text>
+        </Pressable>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={t('artist.addAllTracks')}
@@ -169,43 +210,22 @@ export default function ArtistScreen() {
             <Text style={s.showMoreText}>{t('artist.showAllTracks', { count: profile.tracks.length })}</Text>
           </Pressable>
         ) : null}
-        {profile.description ? (
+        {profile.description || biography?.description ? (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={descriptionExpanded ? t('artist.descriptionCollapse') : t('artist.descriptionExpand')}
             onPress={() => setDescriptionExpanded((expanded) => !expanded)}
             style={s.descriptionBlock}
           >
-            <Text numberOfLines={descriptionExpanded ? undefined : 2} style={s.description}>{profile.description}</Text>
+            <Text numberOfLines={descriptionExpanded ? undefined : 2} style={s.description}>{profile.description || biography?.description}</Text>
             <Text style={s.descriptionToggle}>
               {descriptionExpanded ? t('artist.descriptionCollapse') : t('artist.descriptionExpand')}
             </Text>
           </Pressable>
         ) : null}
+        {!profile.description && biography ? <Text accessibilityRole="link" onPress={() => void Linking.openURL(biography.sourceUrl)} style={s.description}>{t('artist.biographySource')}</Text> : null}
       </View>
     </>
-  ) : candidates.length ? (
-    <View style={[s.candidates, { paddingTop: insets.top + 72 }]}>
-      <Text style={s.chooseTitle}>{t('artist.chooseArtist')}</Text>
-      <Text style={s.chooseHint}>{t('artist.chooseArtistHint')}</Text>
-      {candidates.map((artist) => (
-        <Pressable
-          key={artist.id}
-          accessibilityRole="button"
-          onPress={() => void openArtist(artist.id)}
-          style={({ pressed }) => [s.candidate, pressed && { opacity: 0.75 }]}
-        >
-          {artist.imageUrl
-            ? <View style={s.candidateImageWrap}><ArtworkImage uri={artist.imageUrl} style={s.candidateImage} /></View>
-            : <View style={[s.candidateImage, s.placeholder]}><Icon name="person" size={28} color={colors.textMuted} /></View>}
-          <View style={s.candidateInfo}>
-            <Text numberOfLines={1} style={s.candidateName}>{artist.name}</Text>
-            <Text numberOfLines={1} style={s.candidateSubtitle}>{artist.subtitle || t('artist.profile')}</Text>
-          </View>
-          <Icon name="chevron-forward" size={20} color={colors.textMuted} />
-        </Pressable>
-      ))}
-    </View>
   ) : null;
 
   return (
@@ -220,7 +240,7 @@ export default function ArtistScreen() {
         )}
         ListEmptyComponent={
           loading
-            ? <EmptyState loading message={t('common.loading')} />
+            ? null
             : error
               ? <EmptyState
                   message={error}
@@ -242,6 +262,7 @@ export default function ArtistScreen() {
         ) : null}
         showsVerticalScrollIndicator={false}
       />
+      {loading ? <View pointerEvents="none" style={s.loadingOverlay}><EmptyState loading message={t('common.loading')} /></View> : null}
       <View style={[s.topBar, { paddingTop: insets.top + spacing.sm }]}>
         <IconButton
           icon="chevron-back"
@@ -296,6 +317,7 @@ export default function ArtistScreen() {
 
 const s = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.bg },
+  loadingOverlay: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
   topBar: { position: 'absolute', top: 0, left: 0, right: 0, zIndex: 2, paddingHorizontal: spacing.md },
   hero: { height: HERO_HEIGHT, justifyContent: 'flex-end', overflow: 'hidden', backgroundColor: colors.surfaceAlt },
   heroImage: { ...StyleSheet.absoluteFill, width: '100%', height: '100%' },

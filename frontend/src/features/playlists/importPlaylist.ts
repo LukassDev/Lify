@@ -2,6 +2,7 @@ import { getDb, playlistsRepo } from '@/database';
 import { getPublicMusicPlaylist } from '@/services/catalog/youtube';
 import type { Track } from '@/types';
 import { ImportError, parsePlaylistLink } from './importPlaylistHelpers';
+import { enrichSavedTrackArtists } from '@/services/trackMetadata';
 
 export { ImportError, parsePlaylistLink } from './importPlaylistHelpers';
 
@@ -22,5 +23,7 @@ export async function previewPlaylistImport(inputUrl: string): Promise<PlaylistI
 /** Cria a playlist + faixas atomicamente e devolve o id. */
 export async function savePlaylistImport(preview: PlaylistImportPreview): Promise<number> {
   if (!preview.tracks.length) throw new ImportError('noMatches');
-  return playlistsRepo.createPlaylistWithTracks(await getDb(), preview.name, preview.tracks);
+  const id = await playlistsRepo.createPlaylistWithTracks(await getDb(), preview.name, preview.tracks);
+  void enrichSavedTrackArtists().catch((error: unknown) => console.warn('[metadata] Could not inspect saved tracks', error));
+  return id;
 }

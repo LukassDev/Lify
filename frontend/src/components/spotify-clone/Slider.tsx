@@ -33,10 +33,10 @@ export function Slider({ title, items, onShowAll, showAllLabel, size, shape, des
 }
 
 const s = StyleSheet.create({
-  container: { marginBottom: spacing.md },
+  container: { marginBottom: spacing.lg },
   heading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: spacing.md, gap: spacing.sm },
   desktopHeading: { paddingHorizontal: 0 },
-  title: { flex: 1, color: colors.text, fontSize: 16, lineHeight: 20, fontWeight: '700' },
+  title: { flex: 1, color: colors.text, fontSize: 20, lineHeight: 25, fontWeight: '800' },
   showAll: { color: colors.textMuted, fontSize: 13, fontWeight: '700' },
   items: { gap: spacing.md, paddingHorizontal: spacing.md },
   desktopItems: { paddingHorizontal: 0 },

@@ -5,6 +5,7 @@ import { getDeviceDb } from '@/database/device';
 import { LATEST_VERSION } from '@/database/migrations';
 import { cloneSharedDatabase } from './deviceBackup';
 import { copyAllData } from './copyData';
+import { waitForListeningWrites } from '@/services/audio/listeningStats';
 import { MAX_CLOUD_BYTES, sanitizeCloudDatabase } from './cloudPolicy';
 import { prepareCloudRestore } from './cloudData';
 import { t } from '@/i18n';
@@ -54,6 +55,7 @@ export async function restoreCloudArchive(bytes: Uint8Array, expectedRevision?: 
     // Safety copy is also metadata-only and remains on this device.
     const safety = await createCloudArchive();
     await saveCloudSafety(safety.bytes);
+    await waitForListeningWrites();
     await copyAllData(incoming, db, async () => {
       if (expectedRevision !== undefined && await libraryRevision() !== expectedRevision) throw new Error(t('drive.localChanged'));
     });

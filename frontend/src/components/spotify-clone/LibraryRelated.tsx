@@ -34,7 +34,7 @@ export function LibraryRelated({ value, onChange, labels, desktop = false }: {
 }
 
 const s = StyleSheet.create({
-  scroll: { backgroundColor: colors.bg, paddingBottom: spacing.sm },
+  scroll: { backgroundColor: colors.bg, paddingTop: spacing.sm, paddingBottom: spacing.md },
   desktopScroll: { backgroundColor: 'transparent', paddingBottom: 0 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: spacing.md },
   desktopRow: { paddingHorizontal: 0 },

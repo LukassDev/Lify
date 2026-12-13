@@ -59,6 +59,20 @@ test('saved unavailable result can be read offline and rejects changed track met
   } finally { raw.close(); }
 });
 
+test('a manually selected association survives duration changes but not a different title', async () => {
+  const raw = new DatabaseSync(':memory:');
+  const db = openDb(raw);
+  try {
+    await saveLyrics(db, 'track', {
+      signature: lyricsQueryKey(query),
+      manualSignature: lyricsQueryKey({ ...query, duration: 0 }),
+      lyrics: { kind: 'plain', text: 'Chosen' },
+    });
+    assert.equal((await getLyrics(db, 'track', { ...query, duration: 240 }))?.lyrics?.kind, 'plain');
+    assert.equal(await getLyrics(db, 'track', { ...query, title: 'Different' }), null);
+  } finally { raw.close(); }
+});
+
 test('cancelling the download transaction rolls back its lyrics too', async () => {
   const raw = new DatabaseSync(':memory:');
   const db = openDb(raw);

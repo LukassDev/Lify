@@ -84,9 +84,9 @@ function trackSql(value: unknown, condition: string): string {
   const id = text(t.id, 512), source = t.source;
   if (source !== 'youtube' && source !== 'local') throw new Error('Fonte de áudio inválida.');
   const sourceId = source === 'local' ? 'local-unavailable:' + id : text(t.source_id, 512);
-  const values: SqlValue[] = [id, source, sourceId, text(t.title), text(t.artist), t.album == null ? null : text(t.album), t.duration_sec == null ? null : num(t.duration_sec), image(t.artwork_url) ?? ''];
-  return `INSERT INTO tracks(id,source,source_id,title,artist,album,duration_sec,artwork_url) SELECT ${values.map(literal)} WHERE ${condition}
-    ON CONFLICT(id) DO UPDATE SET title=excluded.title,artist=excluded.artist,album=excluded.album,duration_sec=excluded.duration_sec,artwork_url=excluded.artwork_url;
+  const values: SqlValue[] = [id, source, sourceId, text(t.title), text(t.artist), t.album == null ? null : text(t.album), t.duration_sec == null ? null : num(t.duration_sec), image(t.artwork_url) ?? '', t.genre == null ? null : text(t.genre)];
+  return `INSERT INTO tracks(id,source,source_id,title,artist,album,duration_sec,artwork_url,genre) SELECT ${values.map(literal)} WHERE ${condition}
+    ON CONFLICT(id) DO UPDATE SET title=excluded.title,artist=excluded.artist,album=excluded.album,duration_sec=excluded.duration_sec,artwork_url=excluded.artwork_url,genre=COALESCE(excluded.genre,tracks.genre);
   `;
 }
 

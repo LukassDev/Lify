@@ -8,10 +8,10 @@ import { t } from '@/i18n';
 
 export type TabIconName = ComponentProps<typeof Ionicons>['name'];
 
-export const NAV_ITEMS: { name: string; href: '/' | '/search' | '/library'; label: () => string; icon: TabIconName; activeIcon: TabIconName }[] = [
+export const NAV_ITEMS: { name: string; href: '/' | '/search' | '/library' | '/stats'; label: () => string; icon: TabIconName; activeIcon: TabIconName }[] = [
   { name: 'index', href: '/', label: () => t('tabs.home'), icon: 'home-outline', activeIcon: 'home' },
-  { name: 'search', href: '/search', label: () => t('tabs.search'), icon: 'search-outline', activeIcon: 'search' },
   { name: 'library', href: '/library', label: () => t('tabs.library'), icon: 'library-outline', activeIcon: 'library' },
+  { name: 'stats', href: '/stats', label: () => t('stats.tab'), icon: 'stats-chart-outline', activeIcon: 'stats-chart' },
 ];
 
 export function NavigationItemContent({ label, icon, active, horizontal = false, hideLabel = false }: {

@@ -4,12 +4,13 @@ import { getDb, historyRepo, settingsRepo } from '@/database';
 import { getDeviceState } from '@/database/device';
 import { exportBackup, importBackup } from '@/storage/backups/backup';
 import { BackupCancelledError } from '@/storage/backups/cancellation';
-import { configureAutoBackup } from '@/storage/backups/autoBackupTask';
 import { cleanupUnreferencedLocalAudio } from '@/storage/localAudioCleanup';
 import { isStreamServerConfigured, normalizeStreamServerUrl } from '@/services/catalog/server';
 import { useStartupStore } from '@/services/startup';
 import { DEFAULT_SETTINGS, type AppSettings } from '@/types';
 import { setLanguage, t } from '@/i18n';
+import { scanRestoredTrackArtists } from '@/services/trackMetadata';
+import { notifyLibraryRestored } from '@/utils/libraryEvents';
 
 export function useSettings() {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
@@ -36,10 +37,6 @@ export function useSettings() {
   const update = useCallback(async <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => {
     setMessage(null);
     try {
-      if (key === 'autoBackupIntervalDays') {
-        if (typeof value !== 'number') throw new TypeError('Automatic backup interval must be numeric');
-        await configureAutoBackup(value);
-      }
       await settingsRepo.saveSetting(await getDb(), key, value);
       if (key === 'language') setLanguage(value as AppSettings['language']);
       setSettings((s) => ({ ...s, [key]: value }));
@@ -138,10 +135,11 @@ export function useSettings() {
         if (r.status === 'cancelled') return t('settings.importCancelled');
         await cleanupUnreferencedLocalAudio();
         const loaded = await settingsRepo.loadSettings(await getDb());
-        await configureAutoBackup(loaded.autoBackupIntervalDays);
         setSettings(loaded);
         setLanguage(loaded.language);
         useStartupStore.getState().setStreamServerConfigured(isStreamServerConfigured(loaded));
+        notifyLibraryRestored();
+        void scanRestoredTrackArtists().catch((error: unknown) => console.warn('[metadata] Could not inspect restored tracks', error));
         return t('settings.importDone');
       });
     }).catch((error: unknown) => setMessage(error instanceof Error ? error.message : t('common.error')));

@@ -96,6 +96,8 @@ function DesktopHeader({ pathname }: { pathname: string }) {
       ? t('tabs.search')
       : pathname === '/library'
         ? t('tabs.library')
+        : pathname === '/stats'
+          ? t('stats.title')
         : pathname === '/settings'
           ? t('settings.title')
           : t('tabs.home');

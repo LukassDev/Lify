@@ -1,3 +1,4 @@
+import type { ChannelProfile } from './types';
 import type { CatalogClient } from './client';
 import { getDb, settingsRepo } from '@/database';
 import { getStreamServerUrl } from './server';
@@ -20,19 +21,23 @@ function continuationPage() {
 
 export async function createCatalogClient(): Promise<CatalogClient> {
   return {
+    getChannelProfile: id => requestCatalog<ChannelProfile>(`channel/${encodeURIComponent(id)}`),
+    searchYouTube: (query) => requestCatalog<any[]>(`youtube-search?q=${encodeURIComponent(query)}`),
     music: {
       async search(query, { type }) {
         const items = await requestCatalog<any[]>(
           `search?q=${encodeURIComponent(query)}&type=${type}`,
         );
-        return type === 'artist' ? { artists: { contents: items } } : { songs: { contents: items } };
+        const key = { artist: 'artists', song: 'songs', video: 'videos', album: 'albums', playlist: 'playlists' }[type];
+        return { [key]: { contents: items } };
       },
       async getArtist(id) {
-        const result = await requestCatalog<{ header: any; sections: any[]; allSongs: any[] }>(
+        const result = await requestCatalog<{ header: any; sections: any[]; allSongs: any[]; artistThumbnails?: { url: string }[] }>(
           `artist/${encodeURIComponent(id)}`,
         );
         return {
           header: result.header,
+          artistThumbnails: result.artistThumbnails,
           sections: result.sections,
           getAllSongs: async () => ({ contents: result.allSongs }),
         };
@@ -66,8 +71,8 @@ export async function createCatalogClient(): Promise<CatalogClient> {
       async getSearchSuggestions(query) {
         return requestCatalog<any[]>(`suggestions?q=${encodeURIComponent(query)}`);
       },
-      async getUpNext(videoId) {
-        const contents = await requestCatalog<any[]>(`related/${encodeURIComponent(videoId)}`);
+      async getUpNext(videoId, automix) {
+        const contents = await requestCatalog<any[]>(`related/${encodeURIComponent(videoId)}${automix ? '' : '?seed=1'}`);
         return { contents };
       },
     },

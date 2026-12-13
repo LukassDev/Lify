@@ -11,12 +11,13 @@ export function artworkSources(uri?: string | null): string[] {
   const original = uri?.trim();
   if (!original) return [];
   const normalized = highResolutionImageUrl(original);
-  const sources = [successfulSources.get(original), normalized, original];
+  const sources: (string | undefined)[] = [successfulSources.get(original)];
   if (/^https?:\/\/(?:i\d?\.ytimg\.com|img\.youtube\.com)\//i.test(normalized)) {
-    for (const quality of ['mqdefault', 'default']) {
+    for (const quality of ['maxresdefault', 'sddefault', 'hqdefault', 'mqdefault', 'default']) {
       sources.push(normalized.replace(/\/(?:maxresdefault|sddefault|hqdefault|mqdefault|default)(?=\.[a-z]+(?:[?#]|$))/i, `/${quality}`));
     }
   }
+  sources.push(normalized, original);
   return [...new Set(sources.filter((source): source is string => !!source))];
 }
 

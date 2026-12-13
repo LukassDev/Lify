@@ -2,7 +2,7 @@ export { BottomTabButton, NavigationItemContent, NAV_ITEMS, TabBarBackground, ty
 export { BrowseCategory } from './BrowseCategory';
 export { Card, type CardItem } from './Card';
 export { Header } from './Header';
-export { Home } from './Home';
+export { Home, type HomeHandle } from './Home';
 export { Library } from './Library';
 export { LibraryRelated, type LibraryCategory } from './LibraryRelated';
 export { PlaylistTrack } from './PlaylistTrack';

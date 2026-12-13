@@ -2,9 +2,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   appendRecommended,
+  currentOf,
   dropRecommended,
   emptyQueue,
   enqueue,
+  moveQueueItem,
   nextIndex,
   playNext,
   prevIndex,
@@ -12,6 +14,7 @@ import {
   setQueue,
   shouldFetchRecommendations,
   shuffleRest,
+  restoreShuffleOrder,
 } from '../../src/services/audio/queue';
 import type { Track } from '../../src/types';
 
@@ -56,6 +59,17 @@ test('enqueue appends and keeps the current index', () => {
   const q = enqueue({ items, index: 2 }, [track('d')]);
   assert.deepEqual(q.items.map((t) => t.id), ['a', 'b', 'c', 'd']);
   assert.equal(q.index, 2);
+});
+
+test('reordering the queue changes the next track without replacing the current track', () => {
+  const q = setQueue([...items, track('d')], 1);
+  const reordered = moveQueueItem(q, 3, 0);
+  assert.deepEqual(reordered.items.map((item) => item.id), ['d', 'a', 'b', 'c']);
+  assert.equal(currentOf(reordered), items[1]);
+
+  const movedCurrent = moveQueueItem(reordered, reordered.index, 0);
+  assert.equal(currentOf(movedCurrent), items[1]);
+  assert.equal(movedCurrent.items[nextIndex(movedCurrent, 'off', true)!].id, 'd');
 });
 
 test('removeAt shifts the index when removing before the current track', () => {
@@ -115,6 +129,15 @@ test('shuffleRest keeps the played head and only permutes the tail', () => {
   assert.deepEqual(q.items.slice(0, 2).map((t) => t.id), ['a', 'b']);
   assert.equal(q.index, 1);
   assert.deepEqual([...q.items.slice(2).map((t) => t.id)].sort(), ['c']);
+});
+
+test('turning shuffle off restores the original order after rearranging the queue', () => {
+  const source = [...items, track('d')];
+  const shuffled = shuffleRest(setQueue(source, 0), () => 0);
+  const moved = moveQueueItem(shuffled, 1, 3);
+  const restored = restoreShuffleOrder(moved);
+  assert.deepEqual(restored.items.map((item) => item.id), source.map((item) => item.id));
+  assert.equal(currentOf(restored), source[0]);
 });
 
 test('shuffleRest is a no-op on an empty queue', () => {

@@ -3,11 +3,16 @@ import { getDb, playlistsRepo } from '@/database';
 import { useFocusLoad } from '@/utils/useFocusLoad';
 import type { PlaylistSummary, Track } from '@/types';
 import { cleanupUnreferencedLocalAudio } from '@/storage/localAudioCleanup';
+import { beginPlaylistLoad, cachePlaylistSnapshot, cachePlaylistSummaries, getPlaylistSnapshot, isLatestPlaylistLoad, removePlaylistSnapshot, type PlaylistSnapshot } from './playlistCache';
 
 export function usePlaylists() {
-  const state = useFocusLoad<PlaylistSummary[]>(async () => playlistsRepo.listPlaylists(await getDb()), []);
-  const create = useCallback(async (name: string, coverUrl: string | null = null) => {
-    const id = await playlistsRepo.createPlaylist(await getDb(), name, null, coverUrl);
+  const state = useFocusLoad<PlaylistSummary[]>(async () => {
+    const playlists = await playlistsRepo.listPlaylists(await getDb());
+    cachePlaylistSummaries(playlists);
+    return playlists;
+  }, []);
+  const create = useCallback(async (name: string, coverUrl: string | null = null, description: string | null = null) => {
+    const id = await playlistsRepo.createPlaylist(await getDb(), name, description?.trim() || null, coverUrl);
     await state.reload();
     return id;
   }, [state.reload]);
@@ -25,17 +30,32 @@ export function usePlaylistByTrack() {
 }
 
 export function usePlaylistDetail(id: number) {
-  const state = useFocusLoad<{ playlist: PlaylistSummary | null; tracks: Track[] }>(async () => {
+  const state = useFocusLoad<PlaylistSnapshot>(async () => {
+    const request = beginPlaylistLoad(id);
     const db = await getDb();
-    return { playlist: await playlistsRepo.getPlaylist(db, id), tracks: await playlistsRepo.getPlaylistTracks(db, id) };
-  }, { playlist: null, tracks: [] });
+    const [playlist, tracks] = await Promise.all([
+      playlistsRepo.getPlaylist(db, id),
+      playlistsRepo.getPlaylistTracks(db, id),
+    ]);
+    const snapshot = { playlist, tracks, tracksLoaded: true };
+    if (isLatestPlaylistLoad(id, request)) {
+      if (playlist) cachePlaylistSnapshot(id, snapshot);
+      else removePlaylistSnapshot(id);
+    }
+    return snapshot;
+  }, getPlaylistSnapshot(id) ?? { playlist: null, tracks: [], tracksLoaded: false });
 
   const rename = useCallback(async (name: string) => {
     await playlistsRepo.renamePlaylist(await getDb(), id, name);
     await state.reload();
   }, [id, state.reload]);
+  const setDescription = useCallback(async (description: string) => {
+    await playlistsRepo.setPlaylistDescription(await getDb(), id, description);
+    await state.reload();
+  }, [id, state.reload]);
   const remove = useCallback(async () => {
     await playlistsRepo.deletePlaylist(await getDb(), id);
+    removePlaylistSnapshot(id);
     await cleanupUnreferencedLocalAudio();
   }, [id]);
   const setPinned = useCallback(async (pinned: boolean) => {
@@ -52,5 +72,5 @@ export function usePlaylistDetail(id: number) {
     await state.reload();
   }, [id, state.reload]);
 
-  return { ...state, rename, remove, setPinned, removeTrack, move };
+  return { ...state, rename, setDescription, remove, setPinned, removeTrack, move };
 }

@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Animated, FlatList, LayoutAnimation, PanResponder, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Animated, FlatList, LayoutAnimation, PanResponder, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
-  ActionSheet, Cover, EmptyState, Icon, IconButton, MosaicCover, PressableScale, TextPromptModal,
+  ActionSheet, Cover, EmptyState, Icon, IconButton, MosaicCover, PressableScale, Skeleton, TextPromptModal,
   TrackActionsModal, TrackRow, TrackRowSkeleton, type SheetItem,
 } from '@/components';
 import { usePlaylistDetail } from '@/features/playlists/usePlaylists';
-import { addToQueueEnd, playQueue, setRepeat } from '@/services/audio/controller';
+import { addToQueueEnd, playQueue, toggleShuffle } from '@/services/audio/controller';
 import { selectCurrentTrack, usePlayerStore } from '@/services/audio/store';
 import { t, useTranslation } from '@/i18n';
 import type { Track } from '@/types';
@@ -23,8 +23,7 @@ import { moveItem } from '@/utils/moveItem';
 import { colors, font, layout, spacing } from '@/theme/tokens';
 import { requestDialog } from '@/components/OverlayDialogHost';
 import { showToast } from '@/components/overlay';
-
-const COVER = 190;
+import { shareContent } from '@/services/shareContent';
 
 function showNotice(title: string, message: string): void {
   showToast(message, { icon: title === t('common.error') ? 'warning-outline' : 'checkmark-circle-outline' });
@@ -40,19 +39,28 @@ interface PlaylistDownloadRow {
 }
 
 export default function PlaylistDetail() {
-  useTranslation();
   const { id } = useLocalSearchParams<{ id: string }>();
-  const playlistId = Number(id);
+  return <PlaylistScreen key={id} playlistId={Number(id)} />;
+}
+
+function PlaylistScreen({ playlistId }: { playlistId: number }) {
+  useTranslation();
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { data, loading, reload, rename, remove, setPinned, removeTrack, move } = usePlaylistDetail(playlistId);
-  const { playlist, tracks } = data;
+  const { width } = useWindowDimensions();
+  const coverSize = Math.min(256, Math.max(180, width - 112));
+  const { data, loading, reload, rename, setDescription, remove, setPinned, removeTrack, move } = usePlaylistDetail(playlistId);
+  const { playlist, tracks, tracksLoaded } = data;
   const current = usePlayerStore(selectCurrentTrack);
+  const playbackContext = usePlayerStore((state) => state.context);
+  const shuffle = usePlayerStore((state) => state.shuffle);
   const [menuTrack, setMenuTrack] = useState<Track | null>(null);
   const [menuPosition, setMenuPosition] = useState<{ x: number; y: number }>();
   const [sheet, setSheet] = useState(false);
   const [sheetPosition, setSheetPosition] = useState<{ x: number; y: number }>();
   const [renaming, setRenaming] = useState(false);
+  const [editingSubtitle, setEditingSubtitle] = useState(false);
+  const [subtitleError, setSubtitleError] = useState<string | null>(null);
   const [importingLocalAudio, setImportingLocalAudio] = useState(false);
   const [renameError, setRenameError] = useState<string | null>(null);
   const [reordering, setReordering] = useState(false);
@@ -153,6 +161,16 @@ export default function PlaylistDetail() {
 
   const items: SheetItem[] = [
     { icon: 'create-outline', label: t('common.rename'), onPress: () => { setRenameError(null); setRenaming(true); } },
+    { icon: 'text-outline', label: t('playlist.editSubtitle'), onPress: () => { setSubtitleError(null); setEditingSubtitle(true); } },
+    ...(playlist ? [{
+      icon: 'share-outline' as const,
+      label: t('actions.share'),
+      onPress: () => void shareContent(playlist.name, [playlist.name, playlist.description,
+        ...tracks.map((track) => track.source === 'youtube'
+          ? `${track.title} — ${track.artist.trim() || t('artist.unknown')}: https://www.youtube.com/watch?v=${encodeURIComponent(track.sourceId)}`
+          : `${track.title} — ${track.artist.trim() || t('artist.unknown')}`)].filter(Boolean).join('\n'))
+        .catch((error: unknown) => showNotice(t('common.error'), error instanceof Error ? error.message : t('common.error'))),
+    }] : []),
     ...(playlist ? [{
       icon: playlist.pinned ? 'pin' as const : 'pin-outline' as const,
       label: playlist.pinned ? t('playlist.unpin') : t('playlist.pin'),
@@ -303,37 +321,53 @@ export default function PlaylistDetail() {
   const seed = `pl-${playlistId}`;
   const [top] = gradientFor(seed, colors.bg);
   const meta = [t('common.tracks', { count: tracks.length }), formatTotalDuration(tracks)].filter(Boolean).join(' · ');
-  const playPlaylist = async (startIndex: number, shuffledTracks = false) => {
-    await setRepeat('off');
-    await playQueue(tracks, startIndex, shuffledTracks ? true : undefined);
+  const playPlaylist = async (startIndex: number) => {
+    if (!playlist) return;
+    await playQueue(tracks, startIndex, undefined, {
+      type: 'playlist', id: playlistId, name: playlist.name,
+    });
   };
 
   const header = (
     <View>
-      <LinearGradient colors={[top, colors.bg]} style={[s.hero, { paddingTop: insets.top + 64 }]}>
-        {playlist?.customCoverUrl
-          ? <Cover uri={playlist.customCoverUrl} size={COVER} seed={seed} />
-          : <MosaicCover uris={tracks.slice(0, 4).map((tr) => tr.artworkUrl)} size={COVER} seed={seed} />}
-        <Text numberOfLines={2} style={s.title}>{playlist?.name ?? ''}</Text>
-        <Text style={s.meta}>{meta || t('playlist.kind')}</Text>
+      <LinearGradient colors={[top, '#20252c', colors.bg]} locations={[0, 0.55, 1]} style={[s.hero, { paddingTop: insets.top + 70 }]}>
+        <View style={s.coverFrame}>
+          {!playlist ? <Skeleton width={coverSize} height={coverSize} rounded={12} /> : playlist.customCoverUrl
+            ? <Cover uri={playlist.customCoverUrl} size={coverSize} radius={12} seed={seed} />
+            : <MosaicCover uris={tracksLoaded ? tracks.slice(0, 4).map((tr) => tr.artworkUrl) : [playlist.coverUrl ?? '']} size={coverSize} radius={12} seed={seed} />}
+        </View>
+        {playlist ? <Text numberOfLines={2} style={s.title}>{playlist.name}</Text> : <Skeleton width={180} height={26} />}
+        {playlist?.description ? <Text style={s.description}>{playlist.description}</Text> : null}
+        {playlist ? <Text style={s.meta}>{tracksLoaded ? meta || t('playlist.kind') : t('common.tracks', { count: playlist.trackCount })}</Text> : <Skeleton width={100} height={14} />}
         <View style={s.actions}>
-          <IconButton icon="shuffle" size={26} label={t('common.shuffle')} disabled={!tracks.length} onPress={() => void playPlaylist(0, true)} />
+          <IconButton icon="download-outline" size={25} label={t('playlist.download')} disabled={!tracks.length || downloadQueueRunning} onPress={() => void runPlaylistDownloads(false)} />
+          <View style={s.actionSpacer} />
+          <IconButton icon="shuffle" size={26} label={t(shuffle ? 'player.shuffle.on' : 'player.shuffle.off')}
+            color={shuffle ? colors.accent : colors.textMuted} selected={shuffle} disabled={!tracks.length} onPress={toggleShuffle} />
           <PressableScale
             accessibilityRole="button" accessibilityLabel={t('common.play')}
-            onPress={() => tracks.length && void playPlaylist(0)} style={[s.fab, !tracks.length && { opacity: 0.4 }]}
+            accessibilityState={{ disabled: !tracks.length }}
+            disabled={!tracks.length}
+            onPress={() => void playPlaylist(0)} style={[s.fab, !tracks.length && { opacity: 0.4 }]}
           >
             <Icon name="play" size={30} color={colors.accentText} />
           </PressableScale>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={reordering ? t('playlist.doneReordering') : t('playlist.reorder')}
-            hitSlop={10}
-            onPress={() => setReordering((value) => !value)}
-            style={({ pressed }) => [s.editButton, pressed && { opacity: 0.6 }]}
-          >
-            <Icon name={reordering ? 'checkmark' : 'pencil-outline'} size={20} color={colors.text} />
-          </Pressable>
         </View>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.quickActions}>
+          <Pressable accessibilityRole="button" onPress={() => router.push('/search')} style={s.quickAction}>
+            <Icon name="add" size={18} /><Text style={s.quickActionText}>{t('playlist.emptyAction')}</Text>
+          </Pressable>
+          <Pressable accessibilityRole="button" onPress={() => setReordering((value) => !value)} style={s.quickAction}>
+            <Icon name={reordering ? 'checkmark' : 'reorder-three'} size={18} />
+            <Text style={s.quickActionText}>{t(reordering ? 'playlist.doneReordering' : 'playlist.reorder')}</Text>
+          </Pressable>
+          <Pressable accessibilityRole="button" onPress={() => { setRenameError(null); setRenaming(true); }} style={s.quickAction}>
+            <Icon name="pencil-outline" size={16} /><Text style={s.quickActionText}>{t('common.rename')}</Text>
+          </Pressable>
+          <Pressable accessibilityRole="button" onPress={() => { setSubtitleError(null); setEditingSubtitle(true); }} style={s.quickAction}>
+            <Icon name="text-outline" size={16} /><Text style={s.quickActionText}>{t('playlist.editSubtitle')}</Text>
+          </Pressable>
+        </ScrollView>
       </LinearGradient>
       {downloadRows.length > 0 ? (
         <View style={s.downloadPanel}>
@@ -386,6 +420,9 @@ export default function PlaylistDetail() {
     <View style={s.root}>
       <FlatList
         data={displayedTracks}
+        initialNumToRender={8}
+        maxToRenderPerBatch={8}
+        windowSize={7}
         keyExtractor={(tr) => tr.id}
         ListHeaderComponent={header}
         contentContainerStyle={{ paddingBottom: layout.listBottomPad }}
@@ -395,7 +432,7 @@ export default function PlaylistDetail() {
             item.id === draggingTrackId && { transform: [{ translateY: dragOffset }] },
           ]}>
             <TrackRow
-              track={item} active={item.id === current?.id}
+              track={item} active={playbackContext?.type === 'playlist' && playbackContext.id === playlistId && item.id === current?.id}
               onPress={() => { if (!reordering) void playPlaylist(index); }}
               onMore={reordering ? undefined : (position) => { setMenuTrack(item); setMenuPosition(position); }}
               trailing={reordering ? (
@@ -410,7 +447,7 @@ export default function PlaylistDetail() {
           </Animated.View>
         )}
         ListEmptyComponent={
-          loading ? <TrackRowSkeleton count={4} />
+          loading || !tracksLoaded ? <TrackRowSkeleton count={4} />
           : <EmptyState icon="musical-notes" title={t('playlist.emptyTitle')} message={t('playlist.emptyBody')}
               actionLabel={t('playlist.emptyAction')} onAction={() => router.push('/search')} />
         }
@@ -446,6 +483,15 @@ export default function PlaylistDetail() {
         onSubmit={async (name) => {
           try { await rename(name); setRenaming(false); }
           catch (e) { setRenameError(e instanceof Error ? e.message : t('common.error')); }
+        }}
+      />
+      <TextPromptModal
+        visible={editingSubtitle} title={t('playlist.editSubtitle')} initialValue={playlist?.description ?? ''}
+        placeholder={t('playlist.subtitlePlaceholder')} confirmLabel={t('common.save')} error={subtitleError} maxLength={500}
+        onClose={() => setEditingSubtitle(false)}
+        onSubmit={async (description) => {
+          try { await setDescription(description); setEditingSubtitle(false); }
+          catch (e) { setSubtitleError(e instanceof Error ? e.message : t('common.error')); }
         }}
       />
       <TrackActionsModal
@@ -498,11 +544,16 @@ const s = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.bg },
   topBar: { flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: spacing.md },
   topBarAbs: { position: 'absolute', top: 0, left: 0, right: 0 },
-  hero: { alignItems: 'center', paddingBottom: spacing.md, paddingHorizontal: spacing.md, gap: spacing.sm },
-  title: { color: colors.text, fontSize: font.xxl, fontWeight: '800', textAlign: 'center', marginTop: spacing.sm },
-  meta: { color: colors.textMuted, fontSize: font.md },
-  actions: { flexDirection: 'row', alignItems: 'center', gap: spacing.lg, marginTop: spacing.sm },
-  editButton: { padding: 2, transform: [{ translateY: 8 }] },
+  hero: { alignItems: 'flex-start', paddingBottom: spacing.lg, paddingHorizontal: spacing.lg, gap: spacing.sm },
+  coverFrame: { alignSelf: 'center', marginBottom: spacing.md, borderRadius: 12, shadowColor: '#000', shadowOpacity: 0.48, shadowRadius: 22, shadowOffset: { width: 0, height: 12 }, elevation: 12 },
+  title: { color: colors.text, fontSize: font.xxl, lineHeight: 36, fontWeight: '800' },
+  description: { color: colors.textMuted, fontSize: font.md, lineHeight: 20 },
+  meta: { color: 'rgba(255,255,255,0.72)', fontSize: font.md },
+  actions: { width: '100%', flexDirection: 'row', alignItems: 'center', gap: spacing.lg, marginTop: spacing.sm },
+  actionSpacer: { flex: 1 },
+  quickActions: { flexDirection: 'row', gap: spacing.sm, paddingTop: spacing.sm, paddingBottom: spacing.xs },
+  quickAction: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: colors.surfaceAlt, borderRadius: 24, paddingHorizontal: 14, paddingVertical: 9 },
+  quickActionText: { color: colors.text, fontSize: font.md, fontWeight: '600' },
   dragHandle: { paddingHorizontal: spacing.sm, paddingVertical: spacing.md },
   draggingRow: {
     elevation: 8,
@@ -518,5 +569,5 @@ const s = StyleSheet.create({
   downloadRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: spacing.sm, paddingVertical: 3 },
   downloadTrack: { color: colors.textMuted, fontSize: font.sm, flex: 1 },
   downloadState: { color: colors.text, fontSize: font.sm },
-  fab: { width: 64, height: 64, borderRadius: 32, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center', paddingLeft: 4 },
+  fab: { width: 62, height: 62, borderRadius: 31, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center', paddingLeft: 4, shadowColor: '#000', shadowOpacity: 0.3, shadowRadius: 10, shadowOffset: { width: 0, height: 5 }, elevation: 5 },
 });

@@ -61,10 +61,13 @@ test('CORS can be restricted to configured browser origins', async (t) => {
 
 test('catalog endpoints proxy browser search, suggestions, artists, collections, and related tracks', async (t) => {
   const catalogClient = async () => ({
+    getChannel: async (id) => ({ metadata: { title: id, vanity_channel_url: 'https://www.youtube.com/@TestArtist',
+      avatar: [{ url: 'https://example.test/large.jpg', width: 800 }, { url: 'https://example.test/small.jpg', width: 64 }] } }),
     music: {
-      search: async (_query, { type }) => type === 'artist'
-        ? { artists: { contents: [{ id: 'UC123', title: 'Artist' }] } }
-        : { songs: { contents: [{ video_id: 'abcdefghijk', title: 'Song' }] } },
+      search: async (_query, { type }) => {
+        const key = { artist: 'artists', song: 'songs', video: 'videos', album: 'albums', playlist: 'playlists' }[type];
+        return { [key]: { contents: [{ id: type === 'artist' ? 'UC123' : 'abcdefghijk', video_id: 'abcdefghijk', title: type }] } };
+      },
       getSearchSuggestions: async () => [{ contents: [{ suggestion: 'Suggested song' }] }],
       getArtist: async () => ({
         header: { title: 'Artist' },
@@ -96,7 +99,13 @@ test('catalog endpoints proxy browser search, suggestions, artists, collections,
 
   assert.equal((await getJson('/catalog/search?q=Song&type=song'))[0].video_id, 'abcdefghijk');
   assert.equal((await getJson('/catalog/search?q=Artist&type=artist'))[0].id, 'UC123');
+  for (const type of ['video', 'album', 'playlist']) {
+    assert.equal((await getJson(`/catalog/search?q=Song&type=${type}`))[0].title, type);
+  }
   assert.equal((await getJson('/catalog/suggestions?q=Song'))[0].contents[0].suggestion, 'Suggested song');
+  assert.deepEqual(await getJson('/catalog/channel/UCJwGWV914kBlV4dKRn7AEFA'), {
+    title: 'UCJwGWV914kBlV4dKRn7AEFA', handle: '@TestArtist', imageUrl: 'https://example.test/large.jpg',
+  });
   assert.equal((await getJson('/catalog/artist/UC123')).allSongs[0].video_id, 'abcdefghijk');
   assert.equal((await getJson('/catalog/collection/album/MPRE123')).contents[0].video_id, 'abcdefghijk');
   assert.equal((await getJson('/catalog/collection/playlist/PL123')).items[0].video_id, 'abcdefghijk');
@@ -105,7 +114,7 @@ test('catalog endpoints proxy browser search, suggestions, artists, collections,
 
 test('catalog routes reject invalid query types and IDs', async (t) => {
   const baseUrl = await startTestServer(t);
-  const invalidType = await fetch(`${baseUrl}/catalog/search?q=Song&type=video`);
+  const invalidType = await fetch(`${baseUrl}/catalog/search?q=Song&type=podcast`);
   assert.equal(invalidType.status, 400);
   assert.deepEqual(await invalidType.json(), { error: 'invalid_catalog_type' });
   const invalidId = await fetch(`${baseUrl}/catalog/related/invalid`);
@@ -243,6 +252,7 @@ test('stream endpoint forwards byte-range requests to the seekable audio source'
   const expectedUrl = 'https://r1---sn.googlevideo.com/videoplayback?signature=abc';
   let requestedUrl;
   let requestedHeaders;
+  let requestedAgent;
   let extractorArgs;
   const testSpawn = (_path, args) => {
     extractorArgs = args;
@@ -266,6 +276,7 @@ test('stream endpoint forwards byte-range requests to the seekable audio source'
   const requestUpstream = (url, options, onResponse) => {
     requestedUrl = url.toString();
     requestedHeaders = options.headers;
+    requestedAgent = options.agent;
     const request = new EventEmitter();
     request.end = () => setImmediate(() => {
       const response = new PassThrough();
@@ -293,9 +304,11 @@ test('stream endpoint forwards byte-range requests to the seekable audio source'
   assert.equal(response.headers.get('accept-ranges'), 'bytes');
   assert.equal(response.headers.get('content-range'), 'bytes 10-19/100');
   assert.equal(response.headers.get('cache-control'), 'no-store, no-transform');
+  assert.match(response.headers.get('server-timing'), /resolution;dur=\d+, upstream;dur=\d+/);
   assert.equal(await response.text(), 'audio-data');
   assert.equal(requestedUrl, expectedUrl);
   assert.deepEqual(requestedHeaders, { 'User-Agent': 'yt-dlp-test', Range: 'bytes=10-19' });
+  assert.equal(requestedAgent.keepAlive, true);
   assert.ok(extractorArgs.includes('bestaudio[abr<=128]/bestaudio[abr<=160]/bestaudio'));
 });
 
@@ -815,6 +828,33 @@ test('a 403 on a later Innertube block routes the next retry through yt-dlp', as
   assert.equal(fallbackRequests.length, 1);
 });
 
+test('parallel yt-dlp preparation is reused after an Innertube block fails', async (t) => {
+  const future = Math.floor(Date.now() / 1000) + 600;
+  const innertubeUrl = `https://r1---sn.googlevideo.com/videoplayback?signature=hybrid&expire=${future}`;
+  const ytdlpUrl = `https://r1---sn.googlevideo.com/videoplayback?signature=prepared&expire=${future}`;
+  let spawnCount = 0;
+  let resolveInnertube;
+  const gate = new Promise((resolve) => { resolveInnertube = resolve; });
+  const baseUrl = await startAppServer(t, {
+    upstreamChunkBytes: 4,
+    prepareYtdlpInParallel: true,
+    innertubeResolver: async () => { await gate; return { url: innertubeUrl, httpHeaders: {}, resolveMs: 1, resolver: 'innertube' }; },
+    spawnProcess: createSpawnProcess({ stdout: JSON.stringify({ url: ytdlpUrl }), onSpawn: () => { spawnCount += 1; } }),
+    requestUpstream: (target, options, onResponse) => target.toString() === innertubeUrl
+      ? createRangeUpstream(RANGE_DATA.slice(0, 10), [], 4)(target, options, onResponse)
+      : createAudioUpstream([])(target, options, onResponse),
+  });
+  const firstRequest = fetch(`${baseUrl}/stream/abcdefghijk`);
+  for (let i = 0; i < 100 && !spawnCount; i += 1) await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(spawnCount, 1, 'yt-dlp starts before Innertube finishes');
+  resolveInnertube();
+  const first = await firstRequest;
+  assert.ok(await first.arrayBuffer().catch((error) => error) instanceof Error);
+  const second = await fetch(`${baseUrl}/stream/abcdefghijk`);
+  assert.equal(await second.text(), 'audio-data');
+  assert.equal(spawnCount, 1, 'retry reuses the prepared resolution');
+});
+
 const silentLogger = { log() {}, info() {}, warn() {}, error() {} };
 
 async function startAppServer(t, options) {
@@ -923,4 +963,164 @@ test('stream returns 502 when Innertube and yt-dlp both fail', async (t) => {
   assert.equal(response.status, 502);
   assert.deepEqual(await response.json(), { error: 'stream_unavailable' });
   assert.equal(spawnCount, 1);
+});
+
+test('canvas resolves video separately and cannot be downloaded as an audio profile', async (t) => {
+  let args;
+  let innertubeCalls = 0;
+  const spawnProcess = (_path, supplied) => {
+    args = supplied;
+    const process = new EventEmitter();
+    process.exitCode = null;
+    process.signalCode = null;
+    process.stdout = new PassThrough();
+    process.stderr = new PassThrough();
+    process.kill = () => true;
+    setImmediate(() => {
+      process.stdout.end(JSON.stringify({ url: 'https://r1---sn.googlevideo.com/videoplayback?signature=video' }));
+      process.exitCode = 0;
+      process.emit('close', 0);
+    });
+    return process;
+  };
+  const requestUpstream = (_url, _options, onResponse) => {
+    const request = new EventEmitter();
+    request.end = () => setImmediate(() => {
+      const response = new PassThrough();
+      response.statusCode = 200;
+      response.headers = { 'content-type': 'video/mp4' };
+      onResponse(response);
+      response.end('video');
+    });
+    request.destroy = () => {};
+    return request;
+  };
+  const baseUrl = await startAppServer(t, { spawnProcess, requestUpstream, downloaderPath: 'yt-dlp-test',
+    canvasInnertubeResolver: null, innertubeResolver: async () => { innertubeCalls++; throw new Error('audio resolver called'); } });
+  const stream = await fetch(`${baseUrl}/stream/abcdefghijk?profile=canvas`);
+  assert.equal(stream.status, 200);
+  assert.equal(stream.headers.get('content-type'), 'video/mp4');
+  assert.equal(await stream.text(), 'video');
+  const format = args[args.indexOf('--format') + 1];
+  assert.ok(format.startsWith('bestvideo[ext=mp4][vcodec^=avc1][height=480]/'));
+  assert.match(format, /height<=480/);
+  assert.match(format, /height<=720/);
+  assert.ok(args.includes('https://www.youtube.com/watch?v=abcdefghijk'));
+  assert.equal(innertubeCalls, 0);
+  const download = await fetch(`${baseUrl}/download/abcdefghijk?profile=canvas`);
+  assert.equal(download.status, 400);
+});
+
+test('canvas creates an eight-second midpoint clip and reuses it for range requests', async (t) => {
+  let clipArgs;
+  let clipSpawns = 0;
+  const spawnProcess = () => {
+    const child = new EventEmitter();
+    child.exitCode = null; child.signalCode = null;
+    child.stdout = new PassThrough(); child.stderr = new PassThrough(); child.kill = () => true;
+    setImmediate(() => {
+      child.stdout.end(JSON.stringify({ url: 'https://r1---sn.googlevideo.com/videoplayback?expire=9999999999', duration: 200, http_headers: {} }));
+      child.exitCode = 0; child.emit('close', 0);
+    });
+    return child;
+  };
+  const spawnClipProcess = (_path, args) => {
+    clipArgs = args; clipSpawns++;
+    const child = new EventEmitter();
+    child.exitCode = null; child.stdout = new PassThrough(); child.stderr = new PassThrough(); child.kill = () => true;
+    setImmediate(() => {
+      child.stdout.end('abcdefgh');
+      child.exitCode = 0; child.emit('close', 0);
+    });
+    return child;
+  };
+  const baseUrl = await startAppServer(t, { spawnProcess, spawnClipProcess, downloaderPath: 'yt-dlp-test', innertubeResolver: null, canvasInnertubeResolver: null });
+  const response = await fetch(`${baseUrl}/canvas/abcdefghijk`);
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), 'abcdefgh');
+  assert.equal(clipArgs[clipArgs.indexOf('-ss') + 1], '100');
+  assert.equal(clipArgs[clipArgs.indexOf('-t') + 1], '8');
+  assert.match(clipArgs[clipArgs.indexOf('-i') + 1], /\/stream\/abcdefghijk\?profile=canvas$/);
+  const cached = await fetch(`${baseUrl}/canvas/abcdefghijk`, { headers: { Range: 'bytes=2-5' } });
+  assert.equal(cached.status, 206);
+  assert.equal(await cached.text(), 'cdef');
+  assert.equal(clipSpawns, 1);
+});
+
+test('canvas prefers Innertube and the clip input supports a midpoint byte range', async (t) => {
+  let resolutions = 0;
+  const ranges = [];
+  const upstream = createRangeUpstream(RANGE_DATA, ranges);
+  const spawnClipProcess = (_path, args) => {
+    const child = new EventEmitter();
+    child.exitCode = null; child.stdout = new PassThrough(); child.stderr = new PassThrough(); child.kill = () => true;
+    const input = args[args.indexOf('-i') + 1];
+    fetch(input, { headers: { Range: 'bytes=8-11' } }).then(async (response) => {
+      assert.equal(response.status, 206);
+      child.stdout.end(await response.text());
+      child.exitCode = 0; child.emit('close', 0);
+    }).catch((error) => child.emit('error', error));
+    return child;
+  };
+  const baseUrl = await startAppServer(t, {
+    canvasInnertubeResolver: async (_id, profile) => {
+      resolutions++;
+      assert.equal(profile, 'canvas');
+      return { url: 'https://r1---sn.googlevideo.com/videoplayback?signature=canvas&expire=9999999999', duration: 200, httpHeaders: {}, resolver: 'innertube' };
+    },
+    spawnProcess: () => { throw new Error('yt-dlp should not be used'); },
+    requestUpstream: upstream, upstreamChunkBytes: 4, spawnClipProcess,
+  });
+  const response = await fetch(`${baseUrl}/canvas/abcdefghijk`);
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), RANGE_DATA.slice(8, 12).toString());
+  assert.equal(resolutions, 1);
+  assert.equal(ranges[0].range, 'bytes=8-11');
+});
+
+test('canvas chooses a compatible video-only format near 480p', () => {
+  const { chooseCanvasFormat } = require('../index');
+  const format = (height, codec, hasAudio = false) => ({ has_video: true, has_audio: hasAudio, height, mime_type: `video/mp4; codecs="${codec}"` });
+  const selected = format(480, 'avc1.4d401f');
+  assert.equal(chooseCanvasFormat([format(720, 'avc1'), format(480, 'av01'), format(360, 'avc1'), selected, format(480, 'avc1', true)]), selected);
+});
+
+test('artist metadata accepts a unique source and avoids conflicting artist results', async (t) => {
+  const baseUrl = await startAppServer(t, {
+    musicBrainzArtist: async (title) => title === 'Conflict' ? 'Other' : Promise.reject(new Error('offline')),
+    itunesArtist: async () => 'Artist',
+  });
+  const fallback = await fetch(`${baseUrl}/metadata/artist?title=Song&duration=200`);
+  assert.equal(fallback.status, 200);
+  assert.deepEqual(await fallback.json(), { artist: 'Artist' });
+  const conflict = await fetch(`${baseUrl}/metadata/artist?title=Conflict&duration=200`);
+  assert.equal(conflict.status, 200);
+  assert.deepEqual(await conflict.json(), { artist: null });
+  const invalid = await fetch(`${baseUrl}/metadata/artist?title=Song&duration=0`);
+  assert.equal(invalid.status, 400);
+});
+
+test('seed metadata looks up the exact video without starting automix', async (t) => {
+  let automix;
+  const catalogClient = async () => ({ music: { getUpNext: async (_id, enabled) => {
+    automix = enabled;
+    return { contents: [{ video_id: 'abcdefghijk', artists: [{ name: 'Artist' }] }, { video_id: 'lmnopqrstuv', artists: [{ name: 'Other' }] }] };
+  } } });
+  const baseUrl = await startAppServer(t, { catalogClient });
+  const response = await fetch(`${baseUrl}/catalog/related/abcdefghijk?seed=1`);
+  assert.equal(response.status, 200);
+  assert.equal(automix, false);
+  assert.deepEqual(await response.json(), [{ video_id: 'abcdefghijk', artists: [{ name: 'Artist' }] }]);
+});
+
+test('youtube-search returns normal YouTube videos with duration and author', async (t) => {
+  const catalogClient = async () => ({ search: async (query, filters) => {
+    assert.equal(query, 'Akala kai');
+    assert.equal(filters.type, 'video');
+    return { results: [{ video_id: 'abcdefghijk', title: 'Song cover', author: { name: 'Akala kai' }, duration: { seconds: 200 }, thumbnails: [] }, { video_id: 'invalid' }] };
+  } });
+  const baseUrl = await startAppServer(t, { catalogClient });
+  const response = await fetch(`${baseUrl}/catalog/youtube-search?q=Akala%20kai`);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), [{ video_id: 'abcdefghijk', title: 'Song cover', author: { name: 'Akala kai' }, duration: { seconds: 200 }, thumbnails: [] }]);
 });

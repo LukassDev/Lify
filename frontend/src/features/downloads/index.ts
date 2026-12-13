@@ -8,6 +8,7 @@ import { getStreamServerUrl } from '@/services/catalog/server';
 import { t } from '@/i18n';
 import { prepareDownloadedLyrics } from '@/services/trackLyrics';
 import { removeLyrics, saveLyrics } from '@/database/repositories/lyrics';
+import { saveDownloadArtwork } from '@/services/downloadArtwork';
 
 const DOWNLOADS_DIRECTORY = 'downloads';
 const directory = () => new Directory(Paths.document, DOWNLOADS_DIRECTORY);
@@ -137,6 +138,7 @@ async function performDownload(
   const state = await getTrackDownloadState(track.id);
   if (isCancelled()) throw new DownloadCancelledError();
   if (state.status === 'available' && !force) {
+    void saveDownloadArtwork(track.artworkUrl).catch(() => {});
     const lyrics = await prepareDownloadedLyrics(track, lyricsSignal);
     if (isCancelled()) throw new DownloadCancelledError();
     if (lyrics) await saveLyrics(await getDeviceDb(), track.id, lyrics);
@@ -209,6 +211,7 @@ async function performDownload(
       throw new DownloadCancelledError();
     }
     promoted = true;
+    void saveDownloadArtwork(track.artworkUrl).catch(() => {});
     useDownloadedTracksStore.getState().setDownloaded(track.id, true);
     if (state.status !== 'none' && state.localPath !== promotedFile.uri && isInsideDownloads(state.localPath)) {
       try {

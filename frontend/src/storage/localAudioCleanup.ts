@@ -17,7 +17,8 @@ export async function cleanupUnreferencedLocalAudio(): Promise<void> {
      WHERE t.source = 'local'
        AND NOT EXISTS (SELECT 1 FROM playlist_tracks pt WHERE pt.track_id = t.id)
        AND NOT EXISTS (SELECT 1 FROM favorites f WHERE f.track_id = t.id)
-       AND NOT EXISTS (SELECT 1 FROM history h WHERE h.track_id = t.id)`,
+       AND NOT EXISTS (SELECT 1 FROM history h WHERE h.track_id = t.id)
+       AND NOT EXISTS (SELECT 1 FROM listening_events e WHERE e.track_id = t.id)`,
   );
   const removable = rows.filter((row) => row.id !== activeTrack?.id);
   if (removable.length) {
@@ -28,8 +29,9 @@ export async function cleanupUnreferencedLocalAudio(): Promise<void> {
            WHERE id = ?
              AND NOT EXISTS (SELECT 1 FROM playlist_tracks WHERE track_id = ?)
              AND NOT EXISTS (SELECT 1 FROM favorites WHERE track_id = ?)
-             AND NOT EXISTS (SELECT 1 FROM history WHERE track_id = ?)`,
-          row.id, row.id, row.id, row.id,
+             AND NOT EXISTS (SELECT 1 FROM history WHERE track_id = ?)
+             AND NOT EXISTS (SELECT 1 FROM listening_events WHERE track_id = ?)`,
+          row.id, row.id, row.id, row.id, row.id,
         );
       }
     });

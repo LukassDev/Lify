@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { catalog } from '@/services/catalog';
 import type { CatalogArtist } from '@/services/catalog/types';
 import type { Track } from '@/types';
+import { rankSearchResults, trackVersionScore } from '@/services/catalog/relevance';
 import { t } from '@/i18n';
 
 const AUTO_SEARCH_DELAY = 700;
@@ -73,18 +74,24 @@ export function useSearch() {
         setArtistError(reason instanceof Error ? reason.message : t('artist.searchFailed'));
       }
     });
-    try {
-      const foundTracks = await catalog.search(q);
+    let music: Track[] = [];
+    let youtube: Track[] = [];
+    let succeeded = false;
+    let failure: unknown;
+    const update = () => {
       if (requestId !== searchReqId.current) return;
-      setResults(foundTracks);
+      const unique = new Map<string, Track>();
+      for (const track of [...music, ...youtube]) if (!unique.has(track.id)) unique.set(track.id, track);
+      setResults(rankSearchResults([...unique.values()], q, (item) => `${item.title} ${item.artist}`, (item, normalized) => trackVersionScore(item.title, normalized, item.artist)));
       setError(null);
-    } catch (reason) {
-      if (requestId !== searchReqId.current) return;
-      setResults([]);
-      setError(reason instanceof Error ? reason.message : t('search.failed'));
-    } finally {
-      if (requestId === searchReqId.current) setLoading(false);
-    }
+    };
+    await Promise.all([
+      catalog.search(q).then((items) => { succeeded = true; music = items; update(); }).catch((error: unknown) => { failure = error; }),
+      catalog.searchYouTube(q).then((items) => { succeeded = true; youtube = items; update(); }).catch((error: unknown) => { failure = error; }),
+    ]);
+    if (requestId !== searchReqId.current) return;
+    if (!succeeded) setError(failure instanceof Error ? failure.message : t('search.failed'));
+    setLoading(false);
   }, [query]);
 
   useEffect(() => {

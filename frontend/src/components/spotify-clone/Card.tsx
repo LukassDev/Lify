@@ -13,7 +13,7 @@ export type CardItem = {
   active?: boolean;
 };
 
-export function Card({ item, size = 144, shape = 'square' }: {
+export function Card({ item, size = 160, shape = 'square' }: {
   item: CardItem;
   size?: number;
   shape?: 'square' | 'circle';
@@ -21,7 +21,7 @@ export function Card({ item, size = 144, shape = 'square' }: {
   const artworkStyle = [s.artwork, {
     width: size,
     height: size,
-    borderRadius: shape === 'circle' ? size / 2 : radius.sm,
+    borderRadius: shape === 'circle' ? size / 2 : 0,
   }];
 
   return (
@@ -49,7 +49,7 @@ export function Card({ item, size = 144, shape = 'square' }: {
 
 const s = StyleSheet.create({
   card: { marginVertical: spacing.sm },
-  artwork: { backgroundColor: colors.surfaceAlt, overflow: 'hidden', position: 'relative', justifyContent: 'center', alignItems: 'center' },
+  artwork: { backgroundColor: colors.surfaceAlt, overflow: 'hidden', position: 'relative', justifyContent: 'center', alignItems: 'center', borderWidth: 1, borderColor: 'rgba(255,255,255,0.07)' },
   image: { ...StyleSheet.absoluteFill, width: '100%', height: '100%' },
   placeholder: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
   glyph: { color: colors.textMuted, fontSize: 44 },

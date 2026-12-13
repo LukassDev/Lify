@@ -23,7 +23,7 @@ async function database() {
 }
 const track = { id: 'yt:one', source: 'youtube', source_id: 'one', title: 'One', artist: 'Artist', album: null, duration_sec: 100, artwork_url: '' };
 async function addTrack(db: SyncDb, id = track.id) {
-  await db.runAsync('INSERT INTO tracks VALUES(?,?,?,?,?,?,?,?)', id, 'youtube', 'one', 'One', 'Artist', null, 100, '');
+  await db.runAsync('INSERT INTO tracks (id,source,source_id,title,artist,album,duration_sec,artwork_url) VALUES(?,?,?,?,?,?,?,?)', id, 'youtube', 'one', 'One', 'Artist', null, 100, '');
 }
 function remote(rows: Awaited<ReturnType<typeof readOutbox>>, start = 1): RemoteRow[] {
   return rows.map((row, i) => ({ kind: row.kind, entity_key: row.entity_key, payload: row.payload === null ? null : JSON.parse(row.payload), version: start + i }));

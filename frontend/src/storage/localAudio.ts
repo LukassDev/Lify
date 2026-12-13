@@ -3,6 +3,7 @@ import { Directory, File, Paths } from 'expo-file-system';
 import { getDb, playlistsRepo } from '@/database';
 import type { Track } from '@/types';
 import { createLocalTrack } from '@/utils/localTrack';
+import { enrichSavedTrackArtists } from '@/services/trackMetadata';
 
 const AUDIO_DIR = 'audio';
 
@@ -41,6 +42,7 @@ export async function importLocalAudioToPlaylist(playlistId: number): Promise<Lo
       tracks.push(createLocalTrack(destination.name, destination.uri, asset.name));
     }
     const added = await playlistsRepo.addTracksToPlaylist(await getDb(), playlistId, tracks);
+    void enrichSavedTrackArtists().catch((error: unknown) => console.warn('[metadata] Could not inspect saved tracks', error));
     return { status: 'imported', added, skipped: tracks.length - added };
   } catch (error) {
     for (const file of copiedFiles) {

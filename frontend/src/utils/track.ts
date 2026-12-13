@@ -7,9 +7,9 @@ export const thumbnailFor = (videoId: string) =>
   `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
 
 export function highResolutionImageUrl(url: string): string {
-  return url
-    .replace(/=w\d+-h\d+/i, '=w512-h512')
-    .replace(/\/maxresdefault(?=\.[a-z]+(?:[?#]|$))/i, '/hqdefault');
+  if (!/^https?:\/\/(?:[\w-]+\.)*(?:googleusercontent\.com|ggpht\.com)\//i.test(url)) return url;
+  return url.replace(/=w\d+(?:-h\d+)?/i, '=w1024-h1024')
+    .replace(/=s\d+/i, '=s1024');
 }
 
 export function formatDuration(sec: number | null | undefined): string {
@@ -26,7 +26,9 @@ export function makeTrack(input: {
   sourceId: string;
   title: string;
   artist?: string | null;
+  artistChannels?: Track['artistChannels'];
   album?: string | null;
+  genre?: string | null;
   durationSec?: number | null;
   artworkUrl?: string | null;
 }): Track {
@@ -36,7 +38,9 @@ export function makeTrack(input: {
     sourceId: input.sourceId,
     title: input.title || t('track.untitled'),
     artist: input.artist ?? '',
+    ...(input.artistChannels?.length && { artistChannels: input.artistChannels }),
     album: input.album ?? null,
+    genre: input.genre ?? null,
     durationSec: input.durationSec ?? null,
     artworkUrl: input.artworkUrl?.trim() || thumbnailFor(input.sourceId),
   };

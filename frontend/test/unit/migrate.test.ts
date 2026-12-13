@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { runMigrations, DatabaseRecoveryError, type MigrationDb } from '../../src/database/migrate';
-import type { Migration } from '../../src/database/migrations';
+import { LATEST_VERSION, type Migration } from '../../src/database/migrations';
 
 /** Adapta `node:sqlite` à interface usada pelo runner. */
 function adapter(db: DatabaseSync): MigrationDb {
@@ -128,10 +128,10 @@ test('the real migration list applies cleanly from scratch', async () => {
     .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
     .all() as { name: string }[];
   const names = tables.map((t) => t.name);
-  for (const expected of ['tracks', 'playlists', 'playlist_tracks', 'favorites', 'history', 'settings', 'catalog_cache']) {
+  for (const expected of ['tracks', 'playlists', 'playlist_tracks', 'favorites', 'history', 'settings', 'catalog_cache', 'track_lyrics']) {
     assert.ok(names.includes(expected), `missing table ${expected}`);
   }
-  assert.equal(raw.prepare('PRAGMA user_version').get()!.user_version, 9);
+  assert.equal(raw.prepare('PRAGMA user_version').get()!.user_version, LATEST_VERSION);
   const columns = raw.prepare("PRAGMA table_info('playlists')").all() as { name: string }[];
   assert.ok(columns.some((c) => c.name === 'pinned'), 'missing playlists.pinned');
   const downloadColumns = raw.prepare("PRAGMA table_info('downloads')").all() as { name: string }[];

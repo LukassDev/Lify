@@ -23,6 +23,7 @@ export default function CreatePlaylist() {
   const router = useRouter();
   const { create } = usePlaylists();
   const [name, setName] = useState('');
+  const [description, setDescription] = useState('');
   const [coverUrl, setCoverUrl] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -42,7 +43,7 @@ export default function CreatePlaylist() {
     setCreating(true);
     setFormError(null);
     try {
-      const id = await create(name, coverUrl);
+      const id = await create(name, coverUrl, description);
       router.replace({ pathname: '/playlist/[id]', params: { id: String(id) } });
     } catch (e) {
       setFormError(e instanceof Error ? e.message : t('common.error'));
@@ -98,6 +99,16 @@ export default function CreatePlaylist() {
             placeholderTextColor={colors.textMuted}
             returnKeyType="done"
             maxLength={100}
+            style={s.input}
+          />
+          <TextInput
+            value={description}
+            onChangeText={setDescription}
+            editable={!creating}
+            placeholder={t('playlist.subtitlePlaceholder')}
+            placeholderTextColor={colors.textMuted}
+            returnKeyType="done"
+            maxLength={500}
             style={s.input}
           />
           {formError ? <Text accessibilityRole="alert" style={s.error}>{formError}</Text> : null}

@@ -2,19 +2,23 @@ import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, ScrollView, Share, StyleSheet, View, useWindowDimensions } from 'react-native';
 import { useRouter } from 'expo-router';
 import type { Track } from '@/types';
-import { favoritesRepo, getDb } from '@/database';
+import { favoritesRepo, getDb, tracksRepo } from '@/database';
 import {
   getTrackDownloadState, isDownloadCancelled, removeTrackDownload, startTrackDownload,
   type DownloadProgress, type TrackDownloadState, type TrackDownloadTask,
 } from '@/features/downloads';
 import { toggleFavoriteWithFeedback } from '@/features/favorites/favoriteFeedback';
 import { addToQueueEnd, addToQueueNext } from '@/services/audio/controller';
-import { catalog } from '@/services/catalog';
+import { resolveTrackArtist } from '@/services/catalog';
+import { openTrackRadio } from '@/services/audio/radio';
 import { t, useTranslation } from '@/i18n';
-import { layout, spacing } from '@/theme/tokens';
+import { colors, layout, spacing } from '@/theme/tokens';
 import { ContextMenu } from './Overlays';
 import { ConfirmDialog, SheetDivider, SheetHeader, SheetRow, showToast } from './overlay';
 import { PlaylistPickerModal } from './PlaylistPickerModal';
+import { TextPromptModal } from './TextPromptModal';
+import { setTrackArtist } from '@/services/trackMetadata';
+import { isMissingArtist } from '@/utils/artist';
 
 /** Menu de ações de uma faixa: favoritos, fila, catálogo e partilha. */
 export function TrackActionsModal({ track, onClose, onRemoveFromPlaylist, position }: {
@@ -24,9 +28,11 @@ export function TrackActionsModal({ track, onClose, onRemoveFromPlaylist, positi
   const { width, height } = useWindowDimensions();
   const router = useRouter();
   const mobile = width < layout.desktopBreakpoint;
-  const artistName = track?.artist.split(',')[0].trim() ?? '';
+  const artistName = track && !isMissingArtist(track.artist) ? track.artist.split(',')[0].trim() : '';
   const [fav, setFav] = useState(false);
   const [showLists, setShowLists] = useState(false);
+  const [editingArtist, setEditingArtist] = useState(false);
+  const [artistError, setArtistError] = useState<string | null>(null);
   const [confirmAction, setConfirmAction] = useState<'removeDownload' | 'cancelDownload' | 'removeFromPlaylist' | null>(null);
   const [downloadState, setDownloadState] = useState<TrackDownloadState['status']>('none');
   const [downloadProgress, setDownloadProgress] = useState<DownloadProgress | null>(null);
@@ -36,6 +42,8 @@ export function TrackActionsModal({ track, onClose, onRemoveFromPlaylist, positi
   useEffect(() => {
     if (!track) return;
     setShowLists(false);
+    setEditingArtist(false);
+    setArtistError(null);
     setConfirmAction(null);
     setDownloadState('none');
     setDownloadProgress(null);
@@ -124,29 +132,25 @@ export function TrackActionsModal({ track, onClose, onRemoveFromPlaylist, positi
     }
   };
 
-  const openArtist = () => {
+  const openArtist = async () => {
     if (!artistName) return;
-    router.push({ pathname: '/artist/[id]', params: { id: 'search', name: artistName } });
+    const artist = await resolveTrackArtist(artistName, track).catch(() => null);
+    router.push({ pathname: '/artist/[id]', params: {
+      id: artist?.id ?? 'search', name: artistName, videoId: track?.source === 'youtube' ? track.sourceId : '',
+    } });
   };
 
   const openAlbum = async () => {
-    if (!track || !track.album || !artistName) return t('actions.albumNotFound');
-    const albumTitle = track.album;
-    const artists = await catalog.searchArtists(artistName);
-    const matches = artists.filter((artist) => normalizeTitle(artist.name) === normalizeTitle(artistName));
-    if (matches.length !== 1) return t('actions.albumNotFound');
-    const profile = await catalog.getArtist(matches[0].id);
-    const collections = [...profile.albums, ...profile.singles, ...profile.eps];
-    const album = collections.find((item) => normalizeTitle(item.title) === normalizeTitle(albumTitle));
-    if (!album) return t('actions.albumNotFound');
-    router.push({ pathname: '/collection/[id]', params: { id: album.id, kind: 'album' } });
+    if (!track?.album) return t('actions.albumNotFound');
+    await tracksRepo.upsertTrack(await getDb(), track);
+    router.push({ pathname: '/collection/[id]', params: { id: track.id, kind: 'album', fromStats: '1' } });
   };
 
   const shareTrack = async () => {
     const url = track.source === 'youtube'
       ? `https://www.youtube.com/watch?v=${encodeURIComponent(track.sourceId)}`
       : undefined;
-    const text = `${track.title} — ${track.artist}`;
+    const text = `${track.title} — ${isMissingArtist(track.artist) ? t('artist.unknown') : track.artist}`;
     if (Platform.OS === 'web') {
       if (typeof navigator.share === 'function') {
         await navigator.share({ title: track.title, text, ...(url ? { url } : {}) });
@@ -165,13 +169,13 @@ export function TrackActionsModal({ track, onClose, onRemoveFromPlaylist, positi
   return (
     <>
       <ContextMenu
-        visible={!showLists}
+        visible={!showLists && !editingArtist}
         onClose={onClose}
         position={position}
       >
         <SheetHeader
           title={track.title}
-          subtitle={track.artist}
+          subtitle={isMissingArtist(track.artist) ? t('artist.unknown') : track.artist}
           artworkUrl={track.artworkUrl}
         />
 
@@ -193,6 +197,7 @@ export function TrackActionsModal({ track, onClose, onRemoveFromPlaylist, positi
             <View>
               <SheetRow icon="play-forward-outline" label={t('actions.playNext')} onPress={() => void run(() => addToQueueNext(track), t('actions.queued'))} />
               <SheetRow icon="list-outline" label={t('actions.addToQueue')} onPress={() => void run(() => addToQueueEnd([track]), t('actions.queued'))} />
+              <SheetRow icon="radio-outline" label={t('radio.track')} onPress={() => { onClose(); openTrackRadio(track, () => router.push('/mix')); }} />
             </View>
             {track.source === 'youtube' ? (
               <>
@@ -204,7 +209,7 @@ export function TrackActionsModal({ track, onClose, onRemoveFromPlaylist, positi
                         icon="download-outline"
                         label={t('downloads.inProgress')}
                         subtitle={downloadProgress?.fraction == null ? t('common.loading') : `${Math.round(downloadProgress.fraction * 100)}%`}
-                        right={downloadProgress?.fraction == null ? <ActivityIndicator size="small" color="#C6E27A" /> : (
+                        right={downloadProgress?.fraction == null ? <ActivityIndicator size="small" color={colors.accent} /> : (
                           <View style={s.progressTrack}>
                             <View style={[s.progressFill, { width: `${Math.round(downloadProgress.fraction * 100)}%` }]} />
                           </View>
@@ -230,6 +235,7 @@ export function TrackActionsModal({ track, onClose, onRemoveFromPlaylist, positi
             ) : null}
             <SheetDivider />
             <View>
+              <SheetRow icon="create-outline" label={t('actions.editArtist')} onPress={() => { setArtistError(null); setEditingArtist(true); }} />
               {artistName ? <SheetRow icon="person-outline" label={t('actions.goToArtist')} onPress={() => { openArtist(); onClose(); }} /> : null}
               {track.source === 'youtube' && track.album ? (
                 <SheetRow icon="albums-outline" label={t('actions.goToAlbum')} onPress={() => void run(openAlbum)} />
@@ -243,11 +249,18 @@ export function TrackActionsModal({ track, onClose, onRemoveFromPlaylist, positi
             </View>
         </ScrollView>
       </ContextMenu>
+      {editingArtist ? <TextPromptModal visible title={t('actions.editArtist')} initialValue={isMissingArtist(track.artist) ? '' : track.artist}
+        placeholder={t('actions.artistName')} confirmLabel={t('common.save')} error={artistError} maxLength={200}
+        onClose={() => { setEditingArtist(false); setArtistError(null); }} onSubmit={(value) => {
+          if (isMissingArtist(value)) { setArtistError(t('actions.artistRequired')); return; }
+          void setTrackArtist(track, value).then(() => { setEditingArtist(false); onClose(); showToast(t('actions.artistSaved')); })
+            .catch((error: unknown) => setArtistError(error instanceof Error ? error.message : t('common.error')));
+        }} /> : null}
       {showLists ? (
         <PlaylistPickerModal
           track={track}
           title={t('actions.addToPlaylist')}
-          subtitle={track.artist}
+          subtitle={isMissingArtist(track.artist) ? t('artist.unknown') : track.artist}
           artworkUrl={track.artworkUrl}
           onBack={() => setShowLists(false)}
           onCancel={() => setShowLists(false)}
@@ -268,12 +281,8 @@ export function TrackActionsModal({ track, onClose, onRemoveFromPlaylist, positi
   );
 }
 
-function normalizeTitle(value: string): string {
-  return value.trim().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').toLocaleLowerCase();
-}
-
 const s = StyleSheet.create({
   actionList: { flexShrink: 1, marginTop: spacing.sm },
   progressTrack: { width: 64, height: 4, borderRadius: 2, backgroundColor: '#333333', overflow: 'hidden' },
-  progressFill: { height: 4, backgroundColor: '#C6E27A' },
+  progressFill: { height: 4, backgroundColor: colors.accent },
 });

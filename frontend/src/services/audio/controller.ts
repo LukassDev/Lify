@@ -23,6 +23,10 @@ import { t as tr } from '@/i18n';
 import { isDuplicateQueueEnd, queueEndSignature, type QueueEndSignature } from './queueEndGuard';
 import { PlaybackHistoryTracker } from './playbackHistory';
 import { prefetchArtwork } from '@/services/artwork';
+import { saveDownloadArtwork } from '@/services/downloadArtwork';
+import { enrichTrackArtist, rememberTrackDuration } from '@/services/trackMetadata';
+import { markPlaybackTiming, startPlaybackTiming } from './playbackTiming';
+import { notifyListeningStatsChanged, queueListeningWrite, recordListeningTime } from './listeningStats';
 
 const store = () => usePlayerStore.getState();
 let setupDone: Promise<void> | null = null;
@@ -50,6 +54,15 @@ function serializeNative<T>(operation: () => Promise<T>): Promise<T> {
   const result = nativeOperations.then(operation);
   nativeOperations = result.then(() => undefined, () => undefined);
   return result;
+}
+
+export function setVolume(value: number): Promise<void> {
+  const volume = Math.max(0, Math.min(1, value));
+  store().set({ volume });
+  return serializeNative(async () => {
+    await setupAudio();
+    await TrackPlayer.setVolume(volume);
+  });
 }
 
 function scheduleSleepTimer(endAt: number): void {
@@ -186,7 +199,7 @@ export async function restoreNativeQueue(): Promise<void> {
     automaticRetry = { trackId: track.id, attempts: 0, resumePosition: progress.position };
   }
   if (track && !historyTracker) {
-    historyTracker = new PlaybackHistoryTracker(track, (item) => { void recordHistory(item); }, progress.position);
+    historyTracker = new PlaybackHistoryTracker(track, (item) => { void recordHistory(item); }, progress.position, recordListeningTime);
     historyTracker.setPlaying(playback.state === State.Playing);
   }
   requestRecommendationsIfEnabled();
@@ -220,8 +233,10 @@ function statusFromNative(state: State): PlayerStatus {
 /* ---------------------------- reprodução ---------------------------- */
 
 async function loadAndPlay(track: Track, startAt = 0, isRetry = false): Promise<void> {
+  void enrichTrackArtist(track);
   playbackDelay.cancel();
   const token = ++loadToken;
+  startPlaybackTiming(token);
   activePlayback = null;
   lastQueueEndEvent = null;
   historyTracker?.setPlaying(false);
@@ -240,6 +255,8 @@ async function loadAndPlay(track: Track, startAt = 0, isRetry = false): Promise<
     if (token !== loadToken) return;
     if (track.source === 'local' && track.sourceId.startsWith('local-unavailable:')) throw new Error(tr('drive.localUnavailable'));
     const download = track.source === 'youtube' ? await resolveDownloadedTrack(track.id) : null;
+    markPlaybackTiming(token, 'localLookup');
+    if (download) void saveDownloadArtwork(track.artworkUrl).catch(() => {});
     if (token !== loadToken) return;
     if (track.source === 'youtube' && !download) await waitForPlayback(signal);
     if (token !== loadToken) return;
@@ -249,6 +266,7 @@ async function loadAndPlay(track: Track, startAt = 0, isRetry = false): Promise<
         ? { url: track.sourceId, mimeType: null }
         : await catalog.getStream(track);
     if (token !== loadToken) return; // usuário já escolheu outra faixa
+    markPlaybackTiming(token, 'sourceReady');
 
     await serializeNative(async () => {
       if (token !== loadToken) return;
@@ -266,7 +284,7 @@ async function loadAndPlay(track: Track, startAt = 0, isRetry = false): Promise<
       if (startAt > 0) await TrackPlayer.seekTo(startAt);
       if (token !== loadToken) return;
       if (!historyTracker) {
-        historyTracker = new PlaybackHistoryTracker(track, (item) => { void recordHistory(item); }, startAt);
+        historyTracker = new PlaybackHistoryTracker(track, (item) => { void recordHistory(item); }, startAt, recordListeningTime);
       } else {
         historyTracker.seek(startAt);
       }
@@ -403,8 +421,13 @@ async function recordHistory(track: Track) {
   try {
     const db = await getDb();
     const s = await settingsRepo.loadSettings(db);
-    if (s.historyEnabled) await historyRepo.recordPlay(db, track);
-  } catch { /* histórico é best-effort */ }
+    if (s.historyEnabled) {
+      await queueListeningWrite(async () => {
+        await historyRepo.recordPlay(db, track);
+        notifyListeningStatsChanged();
+      });
+    }
+  } catch (error) { console.warn('[history] Could not record playback', error); }
 }
 
 /** Pré-resolve a próxima faixa para que a transição não espere pelo servidor. */
@@ -413,16 +436,25 @@ function prefetchNext() {
   prefetchArtwork(queue.items.slice(queue.index, queue.index + 4).map((track) => track.artworkUrl));
   const i = nextIndex(queue, repeat, false);
   const upcoming = i === null ? null : queue.items[i];
-  if (upcoming) {
+  if (upcoming?.source === 'youtube') {
     const signal = playbackDelay.signal;
-    void waitForPlayback(signal, 1000).then(() => catalog.prefetch(upcoming, signal)).catch(() => {});
+    void waitForPlayback(signal, 1000).then(async () => {
+      const state = store();
+      const next = nextIndex(state.queue, state.repeat, false);
+      if (signal.aborted || next === null || state.queue.items[next] !== upcoming) return;
+      const download = await getTrackDownloadState(upcoming.id);
+      const current = store();
+      const currentNext = nextIndex(current.queue, current.repeat, false);
+      if (!signal.aborted && download.status === 'none'
+        && currentNext !== null && current.queue.items[currentNext] === upcoming) await catalog.prefetch(upcoming, signal);
+    }).catch(() => {});
   }
 }
 
 /** Fila automática: anexa sugestões ao fim da playlist, também em repeat "all". */
 async function maybeFillQueue() {
-  const { queue, repeat } = store();
-  if ((repeat !== 'off' && repeat !== 'all') || queue.recStart !== undefined) return;
+  const { queue, repeat, context } = store();
+  if (context?.type === 'playlist' || (repeat !== 'off' && repeat !== 'all') || queue.recStart !== undefined) return;
   const cur = currentOf(queue);
   if (!cur || cur.source !== 'youtube' || recommendationRequestTrackId === cur.id) return;
   recommendationRequestTrackId = cur.id;
@@ -430,7 +462,7 @@ async function maybeFillQueue() {
     const related = await catalog.getRelated(cur);
     const state = store();
     const now = state.queue;
-    if ((state.repeat !== 'off' && state.repeat !== 'all')
+    if (state.context?.type === 'playlist' || (state.repeat !== 'off' && state.repeat !== 'all')
       || now.recStart !== undefined
       || currentOf(now)?.id !== cur.id) return;
     const known = new Set(now.items.map((t) => t.id));
@@ -447,12 +479,12 @@ function requestRecommendationsIfEnabled(): void {
 }
 
 /** Toca `tracks` a partir de `startIndex`, substituindo a fila. */
-export async function playQueue(tracks: Track[], startIndex = 0, shuffle?: boolean): Promise<void> {
+export async function playQueue(tracks: Track[], startIndex = 0, shuffle?: boolean, context: import('./store').PlaybackContext | null = null): Promise<void> {
   const enabled = shuffle ?? store().shuffle;
   let q = setQueue(tracks, startIndex);
   if (shuffle === true) q = shuffleAll(q);
   else if (enabled) q = shuffleRest(q);
-  store().set({ queue: q, shuffle: enabled });
+  store().set({ queue: q, shuffle: enabled, context });
   requestRecommendationsIfEnabled();
   const t = currentOf(q);
   if (t) await loadAndPlay(t);
@@ -536,9 +568,17 @@ export async function togglePlay(): Promise<void> {
 }
 
 export const play = () => serializeNative(() => TrackPlayer.play());
-export const pause = () => serializeNative(() => TrackPlayer.pause());
+export const pause = () => serializeNative(async () => {
+  const tracker = historyTracker;
+  const progress = await TrackPlayer.getProgress().catch(() => null);
+  if (tracker === historyTracker && progress) tracker?.update(progress.position, progress.duration);
+  await TrackPlayer.pause();
+  if (tracker === historyTracker) tracker?.setPlaying(false);
+});
 export const seekTo = (sec: number) => serializeNative(async () => {
   const tracker = historyTracker;
+  const progress = await TrackPlayer.getProgress().catch(() => null);
+  if (tracker === historyTracker && progress) tracker?.update(progress.position, progress.duration);
   tracker?.setPlaying(false);
   try {
     await TrackPlayer.seekTo(sec);
@@ -562,7 +602,7 @@ export async function stop(): Promise<void> {
     await serializeNative(async () => {
       if (token === loadToken) await TrackPlayer.reset();
     });
-    if (token === loadToken) store().set({ queue: emptyQueue, status: 'idle', error: null });
+    if (token === loadToken) store().set({ queue: emptyQueue, context: null, status: 'idle', error: null });
   } catch (error) {
     if (token === loadToken) store().set({
       status: 'error',
@@ -607,7 +647,7 @@ export async function reorderQueue(from: number, to: number): Promise<void> {
   const queue = store().queue;
   const nextQueue = moveQueueItem(queue, from, to);
   if (nextQueue === queue) return;
-  await serializeNative(() => TrackPlayer.move(from, to));
+  // TrackPlayer only holds the current track. next() reads the order from the store.
   store().set({ queue: nextQueue });
   prefetchNext();
 }
@@ -677,7 +717,9 @@ async function onQueueEnded(event: { track: number; position: number }): Promise
           await TrackPlayer.seekTo(0);
           session.position = 0;
           if (automaticRetry) automaticRetry.resumePosition = 0;
-          historyTracker = new PlaybackHistoryTracker(cur, (item) => { void recordHistory(item); });
+          historyTracker?.update(position, duration);
+          historyTracker?.setPlaying(false);
+          historyTracker = new PlaybackHistoryTracker(cur, (item) => { void recordHistory(item); }, 0, recordListeningTime);
           await TrackPlayer.play();
           historyTracker.setPlaying(true);
         });
@@ -709,6 +751,7 @@ export function attachPlayerEvents() {
   TrackPlayer.addEventListener(Event.PlaybackQueueEnded, (event) => { void onQueueEnded(event); });
 
   TrackPlayer.addEventListener(Event.PlaybackState, ({ state }) => {
+    if (state === State.Playing && activePlayback?.token === loadToken) markPlaybackTiming(loadToken, 'playing');
     historyTracker?.setPlaying(state === State.Playing);
     const cur = store().status;
     if (cur === 'error' || handledFailureToken === loadToken) return;
@@ -734,7 +777,11 @@ export function attachPlayerEvents() {
     if (!session || session.token !== token || session.trackId !== String(active.id)
       || handledFailureToken === token || playback?.state !== State.Playing) return;
     session.position = position;
-    if (Number.isFinite(duration) && duration > 0) session.duration = Math.max(session.duration, duration);
+    if (Number.isFinite(duration) && duration > 0) {
+      session.duration = Math.max(session.duration, duration);
+      const current = currentOf(store().queue);
+      if (current) rememberTrackDuration(current, duration);
+    }
     if (tracker === historyTracker && tracker?.track.id === String(active.id)) {
       tracker.update(position, duration);
     }

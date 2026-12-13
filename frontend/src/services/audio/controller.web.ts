@@ -4,6 +4,7 @@ import { getDb, historyRepo, settingsRepo } from '@/database';
 import type { RepeatMode, Track } from '@/types';
 import {
   DownloadedTrackUnavailableError,
+  getTrackDownloadState,
   resolveDownloadedTrack,
 } from '@/features/downloads';
 import {
@@ -28,6 +29,10 @@ import { t as tr } from '@/i18n';
 import { getWebFileUrl } from '@/storage/webFiles';
 import { PlaybackHistoryTracker } from './playbackHistory';
 import { prefetchArtwork } from '@/services/artwork';
+import { saveDownloadArtwork } from '@/services/downloadArtwork';
+import { enrichTrackArtist, rememberTrackDuration } from '@/services/trackMetadata';
+import { markPlaybackTiming, startPlaybackTiming } from './playbackTiming';
+import { notifyListeningStatsChanged, queueListeningWrite, recordListeningTime } from './listeningStats';
 
 const store = () => usePlayerStore.getState();
 let audioElement: HTMLAudioElement | null = null;
@@ -123,7 +128,7 @@ function startHistoryTracking(track: Track, position = 0): void {
     void recordHistory(item).catch((error: unknown) => {
       console.warn('[history] Could not record playback', error);
     });
-  }, position);
+  }, position, recordListeningTime);
 }
 
 function persistWebQueue(queue = store().queue): void {
@@ -196,9 +201,17 @@ export function getWebAudioElement(): HTMLAudioElement {
   return getAudio();
 }
 
+export function setVolume(value: number): Promise<void> {
+  const volume = Math.max(0, Math.min(1, value));
+  store().set({ volume });
+  getAudio().volume = volume;
+  return Promise.resolve();
+}
+
 function getAudio(): HTMLAudioElement {
   if (!audioElement) {
     audioElement = new Audio();
+    audioElement.volume = store().volume;
     audioElement.preload = 'auto';
   }
   return audioElement;
@@ -228,6 +241,7 @@ function attachAudioEvents(session: WebPlaybackSession): void {
   });
   listen('playing', () => {
     if (handledFailureToken === session.token) return;
+    markPlaybackTiming(session.token, 'playing');
     historyTracker?.seek(audio.currentTime);
     historyTracker?.setPlaying(true);
     store().set({ status: 'playing', error: null });
@@ -321,7 +335,12 @@ export async function restoreNativeQueue(): Promise<void> {
 async function recordHistory(track: Track): Promise<void> {
   const db = await getDb();
   const settings = await settingsRepo.loadSettings(db);
-  if (settings.historyEnabled) await historyRepo.recordPlay(db, track);
+  if (settings.historyEnabled) {
+    await queueListeningWrite(async () => {
+      await historyRepo.recordPlay(db, track);
+      notifyListeningStatsChanged();
+    });
+  }
 }
 
 function prefetchNext(): void {
@@ -329,22 +348,31 @@ function prefetchNext(): void {
   prefetchArtwork(queue.items.slice(queue.index, queue.index + 4).map((track) => track.artworkUrl));
   const index = nextIndex(queue, repeat, false);
   const track = index === null ? null : queue.items[index];
-  if (track && playbackAbort) {
+  if (track?.source === 'youtube' && playbackAbort) {
     const signal = playbackAbort.signal;
-    void waitForPlayback(signal, 1000).then(() => catalog.prefetch(track, signal)).catch(() => {});
+    void waitForPlayback(signal, 1000).then(async () => {
+      const state = store();
+      const next = nextIndex(state.queue, state.repeat, false);
+      if (signal.aborted || next === null || state.queue.items[next] !== track) return;
+      const download = await getTrackDownloadState(track.id);
+      const current = store();
+      const currentNext = nextIndex(current.queue, current.repeat, false);
+      if (!signal.aborted && download.status === 'none'
+        && currentNext !== null && current.queue.items[currentNext] === track) await catalog.prefetch(track, signal);
+    }).catch(() => {});
   }
 }
 
 async function maybeFillQueue(): Promise<void> {
-  const { queue, repeat } = store();
+  const { queue, repeat, context } = store();
   const track = currentOf(queue);
-  if ((repeat !== 'off' && repeat !== 'all') || queue.recStart !== undefined || !track || track.source !== 'youtube') return;
+  if (context?.type === 'playlist' || (repeat !== 'off' && repeat !== 'all') || queue.recStart !== undefined || !track || track.source !== 'youtube') return;
   if (recommendationRequestTrackId === track.id) return;
   recommendationRequestTrackId = track.id;
   try {
     const related = await catalog.getRelated(track);
     const current = store();
-    if (disposed || (current.repeat !== 'off' && current.repeat !== 'all')
+    if (disposed || current.context?.type === 'playlist' || (current.repeat !== 'off' && current.repeat !== 'all')
       || current.queue.recStart !== undefined
       || currentOf(current.queue)?.id !== track.id) return;
     const known = new Set(current.queue.items.map((item) => item.id));
@@ -402,9 +430,11 @@ async function onTrackFailed(session: WebPlaybackSession, message: string): Prom
 }
 
 async function loadAndPlay(track: Track, startAt = 0, isRetry = false): Promise<void> {
+  void enrichTrackArtist(track);
   if (disposed) return;
   if (!isRetry) claimPlayback();
   const token = ++loadToken;
+  startPlaybackTiming(token);
   historyTracker?.setPlaying(false);
   if (!isRetry || historyTracker?.track.id !== track.id) historyTracker = null;
   // Para a fonte anterior antes de qualquer espera pela rede ou pela base de dados.
@@ -430,6 +460,8 @@ async function loadAndPlay(track: Track, startAt = 0, isRetry = false): Promise<
     if (!isCurrentSession(session)) return;
     if (track.source === 'local' && track.sourceId.startsWith('local-unavailable:')) throw new Error(tr('drive.localUnavailable'));
     const downloaded = track.source === 'youtube' ? await resolveDownloadedTrack(track.id) : null;
+    markPlaybackTiming(token, 'localLookup');
+    if (downloaded) void saveDownloadArtwork(track.artworkUrl).catch(() => {});
     if (!isCurrentSession(session)) return;
     session.streamed = track.source === 'youtube' && !downloaded;
     let stream: { url: string; mimeType: string | null };
@@ -447,12 +479,14 @@ async function loadAndPlay(track: Track, startAt = 0, isRetry = false): Promise<
       stream = await catalog.getStream(track);
     }
     if (!isCurrentSession(session)) return;
+    markPlaybackTiming(token, 'sourceReady');
     audio.src = stream.url;
     const metadata = waitForMetadata(audio, controller.signal);
     audio.load();
     await metadata;
+    markPlaybackTiming(token, 'metadata');
     if (!isCurrentSession(session)) return;
-    if (Number.isFinite(audio.duration) && audio.duration > 0) session.duration = Math.max(session.duration, audio.duration);
+    if (Number.isFinite(audio.duration) && audio.duration > 0) { session.duration = Math.max(session.duration, audio.duration); rememberTrackDuration(track, audio.duration); }
     if (startAt > 0) audio.currentTime = startAt;
     if (!historyTracker) startHistoryTracking(track, startAt);
     else historyTracker.seek(startAt);
@@ -476,14 +510,14 @@ async function loadAndPlay(track: Track, startAt = 0, isRetry = false): Promise<
   }
 }
 
-export async function playQueue(tracks: Track[], startIndex = 0, shuffle?: boolean): Promise<void> {
+export async function playQueue(tracks: Track[], startIndex = 0, shuffle?: boolean, context: import('./store').PlaybackContext | null = null): Promise<void> {
   if (disposed) return;
   if (tracks.length === 0) return stop();
   const enabled = shuffle ?? store().shuffle;
   let queue = setQueue(tracks, startIndex);
   if (shuffle === true) queue = shuffleAll(queue);
   else if (enabled) queue = shuffleRest(queue);
-  store().set({ queue, shuffle: enabled });
+  store().set({ queue, shuffle: enabled, context });
   requestRecommendationsIfEnabled();
   const track = currentOf(queue);
   if (track) await loadAndPlay(track);
@@ -566,6 +600,7 @@ export async function play(): Promise<void> {
 
 export async function pause(): Promise<void> {
   if (disposed) return;
+  if (audioElement) historyTracker?.update(audioElement.currentTime, audioElement.duration);
   historyTracker?.setPlaying(false);
   if (store().status === 'loading') {
     restoredPosition = activePlayback?.position ?? restoredPosition;
@@ -583,6 +618,7 @@ export const seekTo = async (seconds: number) => {
   const session = activePlayback;
   if (session && isCurrentSession(session) && Number.isFinite(seconds)
     && session.audio.readyState >= HTMLMediaElement.HAVE_METADATA) {
+    historyTracker?.update(session.audio.currentTime, session.audio.duration);
     historyTracker?.setPlaying(false);
     const position = Math.max(0, seconds);
     session.position = position;
@@ -601,7 +637,7 @@ export async function stop(): Promise<void> {
   automaticRetry = null;
   restoredPosition = 0;
   historyTracker = null;
-  store().set({ queue: emptyQueue, status: 'idle', error: null });
+  store().set({ queue: emptyQueue, context: null, status: 'idle', error: null });
 }
 
 export function addToQueueNext(track: Track): void {

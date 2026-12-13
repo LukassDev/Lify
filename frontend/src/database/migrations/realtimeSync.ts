@@ -1,6 +1,6 @@
 // A playlist is one document (including ordering); favorites are independent documents.
 // This avoids collisions between auto-increment IDs on different devices.
-const track = (alias: string) => `json_object('id',${alias}.id,'source',${alias}.source,'source_id',CASE WHEN ${alias}.source='local' THEN 'local-unavailable:'||${alias}.id ELSE ${alias}.source_id END,'title',${alias}.title,'artist',${alias}.artist,'album',${alias}.album,'duration_sec',${alias}.duration_sec,'artwork_url',CASE WHEN ${alias}.artwork_url LIKE 'https://%' OR ${alias}.artwork_url LIKE 'http://%' THEN ${alias}.artwork_url ELSE '' END)`;
+const track = (alias: string) => `json_object('id',${alias}.id,'source',${alias}.source,'source_id',CASE WHEN ${alias}.source='local' THEN 'local-unavailable:'||${alias}.id ELSE ${alias}.source_id END,'title',${alias}.title,'artist',${alias}.artist,'album',${alias}.album,'duration_sec',${alias}.duration_sec,'artwork_url',CASE WHEN ${alias}.artwork_url LIKE 'https://%' OR ${alias}.artwork_url LIKE 'http://%' THEN ${alias}.artwork_url ELSE '' END,'genre',${alias}.genre)`;
 const playlistQuery = `SELECT 'playlist',p.sync_id,json_object('name',p.name,'description',p.description,'created_at',p.created_at,'updated_at',p.updated_at,'cover_url',CASE WHEN p.cover_url LIKE 'https://%' OR p.cover_url LIKE 'http://%' THEN p.cover_url ELSE NULL END,'pinned',p.pinned,'tracks',json((SELECT coalesce(json_group_array(json(item)),'[]') FROM (SELECT ${track('t')} AS item FROM playlist_tracks pt JOIN tracks t ON t.id=pt.track_id WHERE pt.playlist_id=p.id ORDER BY pt.position,pt.id)))) FROM playlists p`;
 const favoriteQuery = `SELECT 'favorite',f.track_id,json_object('track',json(${track('t')}),'added_at',f.added_at) FROM favorites f JOIN tracks t ON t.id=f.track_id`;
 const settingQuery = `SELECT 'preference',key,json_object('value',value) FROM settings WHERE key IN ('language','historyEnabled')`;
@@ -16,7 +16,7 @@ export const REALTIME_SYNC_SQL = `
  INSERT INTO realtime_control(id) VALUES (1);
  CREATE TABLE realtime_documents(kind TEXT NOT NULL,entity_key TEXT NOT NULL,payload TEXT,PRIMARY KEY(kind,entity_key));
  CREATE TABLE realtime_outbox(kind TEXT NOT NULL,entity_key TEXT NOT NULL,payload TEXT,op_id TEXT NOT NULL,PRIMARY KEY(kind,entity_key));
- ${DOCUMENT_QUERIES.map(put).join('\n')}
+ ${DOCUMENT_QUERIES.map((query) => put(query.replace(/,'genre',t\.genre/g, ''))).join('\n')}
  CREATE TRIGGER realtime_document_insert AFTER INSERT ON realtime_documents WHEN (SELECT enabled=1 AND applying=0 FROM realtime_control WHERE id=1)
  BEGIN INSERT INTO realtime_outbox VALUES(NEW.kind,NEW.entity_key,NEW.payload,lower(hex(randomblob(16)))) ON CONFLICT(kind,entity_key) DO UPDATE SET payload=excluded.payload,op_id=excluded.op_id; END;
  CREATE TRIGGER realtime_document_update AFTER UPDATE ON realtime_documents WHEN OLD.payload IS NOT NEW.payload AND (SELECT enabled=1 AND applying=0 FROM realtime_control WHERE id=1)

@@ -12,7 +12,7 @@ import { validateSupabaseConfig } from './config';
 import { withProviderActivation } from '../providerActivation';
 import { repairDuplicatePlaylists } from './playlistIdentity';
 import { supabaseSessionStorage } from './sessionStorage';
-import { acknowledgeOutbox, applyRemoteRows, replaceLocalReplicaFromCloud, initializeReplica, initializeReplicaFromLocal, readOutbox, type RemoteRow } from './repository';
+import { acknowledgeOutbox, applyRemoteRows, initializeReplica, initializeReplicaFromLocal, readOutbox, type RemoteRow } from './repository';
 
 interface Config { url: string; key: string; enabled: boolean; restoreOnReconnect?: boolean }
 const defaults: Config = { url: '', key: '', enabled: false };
@@ -220,21 +220,8 @@ async function cycle(): Promise<void> {
     if ((await db.isInTransactionAsync())) return;
     if (!await checkSupabaseConnection()) return;
     if (useSupabaseSync.getState().restoreOnReconnect) {
-      useSupabaseSync.setState({ localMode: false, network: 'checking' });
-      const cloud: RemoteRow[] = [];
-      let cursor = 0;
-      while (alive()) {
-        const page = await fetchPage(userId, cursor);
-        cloud.push(...page);
-        if (page.length < 200) break;
-        cursor = Number(page[page.length - 1].version);
-      }
-      if (!alive()) return;
-      await replaceLocalReplicaFromCloud(db, cloud);
       await persist({ restoreOnReconnect: false });
-      setLanguage((await settingsRepo.loadSettings(db)).language);
-      bumpFavoritesVersion(); notifyLibraryRestored();
-      useSupabaseSync.setState({ network: 'online', localMode: false, pending: 0 });
+      useSupabaseSync.setState({ localMode: false });
     }
     const pending = await readOutbox(db);
     useSupabaseSync.setState({ pending: Number((await db.getFirstAsync<{ n: number }>('SELECT count(*) n FROM realtime_outbox'))?.n ?? 0) });
@@ -280,7 +267,7 @@ export async function checkSupabaseConnection(force = false): Promise<boolean> {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 8000);
     try {
-      const response = await globalThis.fetch(state.url + '/auth/v1/health', { headers: { apikey: state.key }, signal: controller.signal, cache: 'no-store' });
+      const response = await globalThis.fetch(state.url + '/rest/v1/', { headers: { apikey: state.key }, signal: controller.signal, cache: 'no-store' });
       const online = response.status < 500;
       useSupabaseSync.setState({ network: online ? 'online' : 'offline' });
       return online;

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { AppState, Platform, useWindowDimensions } from 'react-native';
+import { Platform, useWindowDimensions } from 'react-native';
 import { Animated, Easing, StyleSheet, Text, View } from 'react-native';
 import { Stack, usePathname } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
@@ -13,7 +13,7 @@ import { setLanguage, t, useTranslation } from '@/i18n';
 import { colors } from '@/theme/tokens';
 import { useStartupStore } from '@/services/startup';
 import { isStreamServerConfigured } from '@/services/catalog/server';
-import { ensureAutoBackupScheduled, runAutoBackupIfDue } from '@/storage/backups/autoBackupTask';
+import { disableLegacyAutoBackup } from '@/storage/backups/autoBackupTask';
 import { cleanupUnreferencedLocalAudio } from '@/storage/localAudioCleanup';
 import { togglePlay } from '@/services/audio/controller';
 import { usePlayerStore } from '@/services/audio/store';
@@ -22,6 +22,8 @@ import { ToastHost } from '@/components/overlay';
 import { DriveBackupObserver } from '@/features/settings/DriveBackupObserver';
 import { SupabaseSyncObserver } from '@/features/settings/SupabaseSyncObserver';
 import { SupabaseNetworkGate } from '@/features/settings/SupabaseNetworkGate';
+import { enrichSavedTrackArtists } from '@/services/trackMetadata';
+import { ensureTermuxServer, TERMUX_SERVER_URL } from '@/services/termux';
 
 void SplashScreen.preventAutoHideAsync().catch((error: unknown) => {
   console.warn('[startup] Could not keep the native splash visible', error);
@@ -58,24 +60,21 @@ export default function RootLayout() {
 
   useEffect(() => {
     if (!ready) return;
-    void ensureAutoBackupScheduled().catch((backupError: unknown) => {
-      console.warn('[backup] Could not register automatic backup', backupError);
-    });
-    const subscription = AppState.addEventListener('change', (state) => {
-      if (state === 'active') {
-        void runAutoBackupIfDue().catch((backupError: unknown) => {
-          console.error('[backup] Automatic backup on app resume failed', backupError);
-        });
-      }
-    });
-    const timer = setInterval(() => {
-      if (AppState.currentState === 'active') void runAutoBackupIfDue().catch((backupError: unknown) => console.warn('[backup]', backupError));
-    }, 60000);
-    return () => { subscription.remove(); clearInterval(timer); };
+    // Let navigation and the first screen settle before scanning the library.
+    const timer = setTimeout(() => {
+      void enrichSavedTrackArtists().catch((metadataError: unknown) => {
+        console.warn('[metadata] Could not inspect saved tracks', metadataError);
+      });
+      void disableLegacyAutoBackup().catch((backupError: unknown) => {
+        console.warn('[backup] Could not disable the old automatic backup task', backupError);
+      });
+    }, 10000);
+    return () => clearTimeout(timer);
   }, [ready]);
 
   useEffect(() => {
     let alive = true;
+    let cleanupTimer: ReturnType<typeof setTimeout> | undefined;
     setError(null);
     setReady(false);
     (async () => {
@@ -83,6 +82,9 @@ export default function RootLayout() {
         const db = await getDb(); // abre o banco e roda migrations
         const settings = await settingsRepo.loadSettings(db);
         setLanguage(settings.language);
+        if (Platform.OS === 'android' && settings.customStreamServerUrl === TERMUX_SERVER_URL) {
+          void ensureTermuxServer().catch((err: unknown) => console.warn('[termux] Could not start server', err));
+        }
         useStartupStore.getState().setStreamServerConfigured(isStreamServerConfigured(settings));
         if (alive) {
           setError(null);
@@ -91,7 +93,15 @@ export default function RootLayout() {
             .catch((audioError: unknown) => {
               console.warn('[startup] Audio setup failed; it will be retried when playback starts', audioError);
             })
-            .then(() => cleanupUnreferencedLocalAudio())
+            .then(() => {
+              // Queue restoration must finish first so its local file is retained.
+              if (!alive) return;
+              cleanupTimer = setTimeout(() => {
+                void cleanupUnreferencedLocalAudio().catch((cleanupError: unknown) => {
+                  console.warn('[startup] Could not clean up unused local audio files', cleanupError);
+                });
+              }, 15000);
+            })
             .catch((cleanupError: unknown) => {
               console.warn('[startup] Could not clean up unused local audio files', cleanupError);
             });
@@ -100,7 +110,7 @@ export default function RootLayout() {
         if (alive) setError(e instanceof Error ? e.message : t('app.startFailedGeneric'));
       }
     })();
-    return () => { alive = false; };
+    return () => { alive = false; if (cleanupTimer) clearTimeout(cleanupTimer); };
   }, [attempt]);
 
   useEffect(() => {
@@ -122,7 +132,7 @@ export default function RootLayout() {
       });
   }, [error, ready, splashReleased]);
 
-  const isMainTab = ['/', '/search', '/library'].includes(pathname);
+  const isMainTab = ['/', '/search', '/library', '/stats'].includes(pathname);
   const showGlobalBar = !isMainTab && pathname !== '/player' && pathname !== '/settings';
   const showGlobalMiniPlayer = showGlobalBar;
 
@@ -173,6 +183,7 @@ export default function RootLayout() {
                 <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
                 <Stack.Screen name="player" options={{ presentation: 'modal', headerShown: false }} />
                 <Stack.Screen name="playlist/[id]" options={{ headerShown: false }} />
+                <Stack.Screen name="mix" options={{ headerShown: false }} />
                 <Stack.Screen name="artist/[id]" options={{ headerShown: false }} />
                 <Stack.Screen name="collection/[id]" options={{ headerShown: false }} />
                 <Stack.Screen name="library/[kind]" options={{ headerShown: false }} />

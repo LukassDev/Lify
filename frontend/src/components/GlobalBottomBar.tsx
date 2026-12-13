@@ -7,7 +7,6 @@ import { colors, font, spacing } from '@/theme/tokens';
 
 const ITEMS = [
   { href: '/', label: () => t('tabs.home'), icon: 'home' as const, activeIcon: 'home' as const },
-  { href: '/search', label: () => t('tabs.search'), icon: 'search-outline' as const, activeIcon: 'search' as const },
   { href: '/library', label: () => t('tabs.library'), icon: 'library-outline' as const, activeIcon: 'library' as const },
 ];
 

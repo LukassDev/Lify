@@ -65,6 +65,21 @@ test('search selects a nearby duration and prefers synchronized lyrics', async (
   finally { globalThis.fetch = original; }
 });
 
+test('title-only lookup prefers synced results and leaves ambiguous artists for manual selection', async () => {
+  const original = globalThis.fetch;
+  const title = 'Title Only Example';
+  const candidates = [
+    { ...record, id: 1, trackName: title, artistName: 'Band', duration: 180 },
+    { ...record, id: 2, trackName: title, artistName: 'Band', duration: 180, syncedLyrics: '[00:01]Line' },
+  ];
+  try {
+    globalThis.fetch = async () => Response.json(candidates);
+    assert.equal((await fetchLyrics({ title, artist: '', duration: 0 }))?.kind, 'synced');
+    globalThis.fetch = async () => Response.json([...candidates, { ...candidates[0], id: 3, artistName: 'Other' }]);
+    assert.equal(await fetchLyrics({ title, artist: '', duration: 0 }), null);
+  } finally { globalThis.fetch = original; }
+});
+
 test('fallback works during an outage and cancellation skips fallback', async () => {
   const original = globalThis.fetch;
   let fallbacks = 0;
@@ -90,14 +105,14 @@ test('fetch uses the track signature, caches matches, and handles failures witho
   try {
     assert.equal((await fetchLyrics(query))?.kind, 'plain');
     assert.equal((await fetchLyrics(query))?.kind, 'plain');
-    assert.equal(calls.length, 1);
+    assert.equal(calls.length, 2);
     const url = new URL(calls[0]);
     assert.equal(url.searchParams.get('duration'), '180');
     assert.equal(url.searchParams.get('artist_name'), query.artist);
     assert.equal(url.searchParams.get('track_name'), query.title);
     assert.equal(await fetchLyrics({ ...query, duration: 0 }), null);
     assert.equal(await fetchLyrics({ ...query, artist: '' }), null);
-    assert.equal(calls.length, 1);
+    assert.equal(calls.length, 4);
 
     const missing = { ...query, title: 'Missing' };
     globalThis.fetch = async (input) => String(input).includes('/search?') ? new Response('[]') : new Response('', { status: 404 });

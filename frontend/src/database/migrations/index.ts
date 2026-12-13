@@ -107,6 +107,117 @@ export const migrations: Migration[] = [
   { version: 7, name: 'shared-library-revision', sql: SHARED_REVISION_SQL },
   { version: 8, name: 'ignore-unchanged-library-updates', sql: MEANINGFUL_REVISION_SQL },
   { version: 9, name: 'realtime-library-outbox', sql: REALTIME_SYNC_SQL },
+  {
+    version: 10,
+    name: 'listening-statistics',
+    sql: `
+      CREATE TABLE listening_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+        occurred_at INTEGER NOT NULL,
+        seconds REAL NOT NULL DEFAULT 0,
+        plays INTEGER NOT NULL DEFAULT 0,
+        UNIQUE(track_id, occurred_at)
+      );
+      CREATE INDEX idx_listening_events_time ON listening_events(occurred_at);
+      INSERT INTO listening_events(track_id, occurred_at, seconds, plays)
+      SELECT track_id, (played_at / 60000) * 60000, 0, COUNT(*) FROM history GROUP BY track_id, (played_at / 60000);
+      CREATE TRIGGER sync_listening_events_insert AFTER INSERT ON listening_events
+      BEGIN UPDATE sync_metadata SET revision = revision + 1, modified_at = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) WHERE id = 1; END;
+      CREATE TRIGGER sync_listening_events_update AFTER UPDATE ON listening_events
+      BEGIN UPDATE sync_metadata SET revision = revision + 1, modified_at = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) WHERE id = 1; END;
+      CREATE TRIGGER sync_listening_events_delete AFTER DELETE ON listening_events
+      BEGIN UPDATE sync_metadata SET revision = revision + 1, modified_at = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) WHERE id = 1; END;
+    `,
+  },
+  {
+    version: 11,
+    name: 'track-artist-credits',
+    sql: `
+      CREATE TABLE track_artists (
+        track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        artist_id TEXT,
+        image_url TEXT,
+        PRIMARY KEY (track_id, name)
+      );
+      CREATE INDEX idx_track_artists_name ON track_artists(name COLLATE NOCASE);
+      WITH RECURSIVE artist_split(track_id, rest, name, position) AS (
+        SELECT id,
+          substr(artist || ',', instr(artist || ',', ',') + 1),
+          trim(substr(artist || ',', 1, instr(artist || ',', ',') - 1)),
+          0
+        FROM tracks WHERE trim(artist) <> ''
+        UNION ALL
+        SELECT track_id,
+          substr(rest, instr(rest, ',') + 1),
+          trim(substr(rest, 1, instr(rest, ',') - 1)),
+          position + 1
+        FROM artist_split WHERE rest <> ''
+      )
+      INSERT OR IGNORE INTO track_artists(track_id, name, position)
+      SELECT track_id, name, position FROM artist_split WHERE trim(name) <> '';
+    `,
+  },
+  {
+    version: 12,
+    name: 'track-genres',
+    sql: `ALTER TABLE tracks ADD COLUMN genre TEXT;`,
+  },
+  {
+    version: 13,
+    name: 'manual-track-lyrics',
+    sql: `
+      CREATE TABLE track_lyrics (track_id TEXT PRIMARY KEY NOT NULL REFERENCES tracks(id) ON DELETE CASCADE, lyrics TEXT NOT NULL);
+      CREATE TRIGGER sync_track_lyrics_insert AFTER INSERT ON track_lyrics BEGIN UPDATE sync_metadata SET revision = revision + 1, modified_at = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) WHERE id = 1; END;
+      CREATE TRIGGER sync_track_lyrics_update AFTER UPDATE ON track_lyrics BEGIN UPDATE sync_metadata SET revision = revision + 1, modified_at = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) WHERE id = 1; END;
+      CREATE TRIGGER sync_track_lyrics_delete AFTER DELETE ON track_lyrics BEGIN UPDATE sync_metadata SET revision = revision + 1, modified_at = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) WHERE id = 1; END;
+    `,
+  },
+  {
+    version: 14,
+    name: 'recording-identities',
+    sql: `CREATE TABLE recording_identities (
+      track_id TEXT PRIMARY KEY NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+      provider TEXT NOT NULL,
+      recording_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      artist TEXT NOT NULL,
+      duration_sec REAL NOT NULL
+    );
+    CREATE TRIGGER sync_recording_identity_insert AFTER INSERT ON recording_identities BEGIN UPDATE sync_metadata SET revision = revision + 1, modified_at = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) WHERE id = 1; END;
+    CREATE TRIGGER sync_recording_identity_update AFTER UPDATE ON recording_identities BEGIN UPDATE sync_metadata SET revision = revision + 1, modified_at = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) WHERE id = 1; END;
+    CREATE TRIGGER sync_recording_identity_delete AFTER DELETE ON recording_identities BEGIN UPDATE sync_metadata SET revision = revision + 1, modified_at = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) WHERE id = 1; END;`,
+  },
+  {
+    version: 15,
+    name: 'repair-recording-identities',
+    sql: `
+      CREATE TRIGGER IF NOT EXISTS sync_recording_identity_insert AFTER INSERT ON recording_identities BEGIN UPDATE sync_metadata SET revision = revision + 1, modified_at = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) WHERE id = 1; END;
+      CREATE TRIGGER IF NOT EXISTS sync_recording_identity_update AFTER UPDATE ON recording_identities BEGIN UPDATE sync_metadata SET revision = revision + 1, modified_at = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) WHERE id = 1; END;
+      CREATE TRIGGER IF NOT EXISTS sync_recording_identity_delete AFTER DELETE ON recording_identities BEGIN UPDATE sync_metadata SET revision = revision + 1, modified_at = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) WHERE id = 1; END;
+    `,
+  },
+  {
+    version: 16,
+    name: 'repair-unique-constraints',
+    sql: `
+      UPDATE listening_events AS event SET
+        seconds = (SELECT MAX(seconds) FROM listening_events WHERE track_id = event.track_id AND occurred_at = event.occurred_at),
+        plays = (SELECT MAX(plays) FROM listening_events WHERE track_id = event.track_id AND occurred_at = event.occurred_at)
+      WHERE id IN (SELECT MIN(id) FROM listening_events GROUP BY track_id, occurred_at);
+      DELETE FROM listening_events WHERE id NOT IN (SELECT MIN(id) FROM listening_events GROUP BY track_id, occurred_at);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_listening_events_track_time_unique ON listening_events(track_id, occurred_at);
+      DELETE FROM track_artists WHERE rowid NOT IN (SELECT MIN(rowid) FROM track_artists GROUP BY track_id, name);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_track_artists_track_name_unique ON track_artists(track_id, name);
+    `,
+  },
+  {
+    version: 17,
+    name: 'reset-listening-statistics',
+    sql: `DELETE FROM listening_events;`,
+  },
 ];
 
 export const LATEST_VERSION = migrations[migrations.length - 1].version;

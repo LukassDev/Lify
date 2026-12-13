@@ -134,7 +134,7 @@ export function PlaylistPickerModal({ track, onCancel, onConfirm, onCreatePlayli
             onPress={() => toggle(FAVORITES)}
           />
           <SheetDivider />
-          {!loaded ? <ActivityIndicator color="#C6E27A" style={s.loading} /> : null}
+          {!loaded ? <ActivityIndicator color={colors.accent} style={s.loading} /> : null}
           {loaded && lists.length === 0 ? <Text style={s.hint}>{t('actions.noPlaylists')}</Text> : null}
           {loaded && lists.length > 0 && filteredLists.length === 0 ? (
             <Text style={s.hint}>{t('search.noResults', { query })}</Text>

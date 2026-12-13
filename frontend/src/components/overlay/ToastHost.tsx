@@ -57,7 +57,7 @@ export function ToastHost() {
   return (
     <View pointerEvents="box-none" style={[s.host, { bottom }]}>
       <View accessibilityRole="alert" style={[s.toast, shadow.card]}>
-        <Icon name={message.icon ?? 'checkmark-circle'} size={20} color="#C6E27A" />
+        <Icon name={message.icon ?? 'checkmark-circle'} size={20} color={colors.accent} />
         <Text numberOfLines={2} style={s.text}>{message.message}</Text>
         {message.actionLabel && message.onAction ? (
           <Pressable
@@ -79,5 +79,5 @@ const s = StyleSheet.create({
   toast: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, backgroundColor: '#242424', borderRadius: radius.md },
   text: { flex: 1, color: colors.text, fontSize: font.md },
   action: { minHeight: 44, justifyContent: 'center', paddingHorizontal: spacing.sm },
-  actionText: { color: '#C6E27A', fontSize: font.md, fontWeight: '600' },
+  actionText: { color: colors.accent, fontSize: font.md, fontWeight: '600' },
 });

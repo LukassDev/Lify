@@ -8,6 +8,9 @@ const path = require('node:path');
 const { pipeline } = require('node:stream/promises');
 const express = require('express');
 const { createLyricsFind } = require('./lyricsFind');
+const { createMusicBrainzArtist } = require('./musicBrainz');
+const { createItunesArtist } = require('./itunesArtist');
+const { createArtistBiography } = require('./artistBiography');
 const ytdlp = require('youtube-dl-exec');
 const { Innertube, Constants } = require('youtubei.js');
 
@@ -21,6 +24,7 @@ const AUDIO_FORMATS = {
   dataSaver: 'bestaudio[abr<=64]/bestaudio[abr<=96]/worstaudio',
   standard: 'bestaudio[abr<=128]/bestaudio[abr<=160]/bestaudio',
 };
+const STREAM_FORMATS = { ...AUDIO_FORMATS, canvas: 'bestvideo[ext=mp4][vcodec^=avc1][height=480]/bestvideo[ext=mp4][height=480]/bestvideo[ext=mp4][vcodec^=avc1][height<=480]/bestvideo[ext=mp4][height<=480]/bestvideo[height<=480]/bestvideo[ext=mp4][vcodec^=avc1][height<=720]/bestvideo[ext=mp4][height<=720]/bestvideo' };
 const FORWARDED_RESPONSE_HEADERS = [
   'accept-ranges',
   'content-length',
@@ -134,14 +138,31 @@ function chooseAudioFormat(formats, profile) {
   return pick?.format ?? null;
 }
 
+function chooseCanvasFormat(formats) {
+  const candidates = formats.filter((format) => format.has_video && !format.has_audio &&
+    /^video\/mp4/i.test(format.mime_type || '') && Number.isFinite(format.height) && format.height > 0);
+  candidates.sort((a, b) => {
+    const rank = (format) => [format.height <= 480 ? 0 : format.height <= 720 ? 1 : 2,
+      /avc1/i.test(format.mime_type) ? 0 : 1, format.height <= 480 ? -format.height : format.height,
+      format.bitrate || 0];
+    const left = rank(a); const right = rank(b);
+    for (let i = 0; i < left.length; i++) if (left[i] !== right[i]) return left[i] - right[i];
+    return 0;
+  });
+  return candidates[0] ?? null;
+}
+
 async function resolveInnertubeClients(videoId, profile, startedAt) {
   const yt = await getInnertubeSession();
   const errors = [];
   for (const client of INNERTUBE_CLIENTS) {
     try {
       const info = await yt.getBasicInfo(videoId, { client });
-      const format = chooseAudioFormat(info.streaming_data?.adaptive_formats ?? [], profile);
-      if (!format) throw new Error('no audio-only format');
+      const formats = info.streaming_data?.adaptive_formats ?? [];
+      const format = profile === 'canvas' ? chooseCanvasFormat(formats) : chooseAudioFormat(formats, profile);
+      if (!format) throw new Error(`no suitable ${profile} format`);
+      const duration = Number(info.basic_info?.duration) || Number(format.approx_duration_ms) / 1000;
+      if (profile === 'canvas' && (!Number.isFinite(duration) || duration <= 0)) throw new Error('video duration unavailable');
       const streamUrl = new URL(await format.decipher(yt.session.player));
       if (streamUrl.protocol !== 'https:' || !streamUrl.hostname.endsWith('.googlevideo.com')) {
         throw new Error('unsupported stream URL');
@@ -151,6 +172,7 @@ async function resolveInnertubeClients(videoId, profile, startedAt) {
         httpHeaders: { 'User-Agent': Constants.CLIENTS[client].USER_AGENT },
         resolveMs: Date.now() - startedAt,
         resolver: 'innertube',
+        ...(profile === 'canvas' ? { duration } : {}),
       };
     } catch (error) {
       errors.push(`${client}: ${error.message}`);
@@ -179,14 +201,21 @@ async function resolveWithInnertube(videoId, profile) {
 
 function createApp({
   spawnProcess = spawn,
+  spawnClipProcess = spawn,
+  ffmpegPath = process.env.FFMPEG_PATH || 'ffmpeg',
   requestUpstream = https.request,
   downloaderPath = process.env.YT_DLP_PATH || ytdlp.constants.YOUTUBE_DL_PATH,
   logger = console,
   // O áudio usa yt-dlp por padrão: URLs Innertube podem falhar depois do primeiro bloco.
   // YT_RESOLVER=innertube permite voltar a ativar esse resolvedor explicitamente.
   innertubeResolver = process.env.YT_RESOLVER === 'innertube' ? resolveWithInnertube : null,
+  canvasInnertubeResolver = resolveWithInnertube,
+  prepareYtdlpInParallel = process.env.YT_RESOLVER === 'innertube',
   catalogClient = getInnertubeSession,
   lyricsFind = createLyricsFind(),
+  musicBrainzArtist = createMusicBrainzArtist(),
+  itunesArtist = createItunesArtist(),
+  artistBiography = createArtistBiography(),
   cookiesPath = prepareCookiesFile(process.env, logger),
   // Opcionais (desligados por defeito, mantêm o comportamento original):
   // YT_PLAYER_CLIENTS=tv,mweb  e  YT_JS_RUNTIME=node
@@ -200,10 +229,14 @@ function createApp({
   const allowAnyOrigin = allowedOrigins.has('*');
   const cache = new Map();
   const pendingResolutions = new Map();
+  const pendingYtdlp = new Map();
   const ytdlpPreferredUntil = new Map();
   // Ligação keep-alive partilhada pelos blocos ao googlevideo.
   const upstreamAgent = new https.Agent({ keepAlive: true });
   let activeResolvers = 0;
+  let activeCanvasResolvers = 0;
+  let activeClips = 0;
+  const clipCache = new Map();
   const app = express();
   app.disable('x-powered-by');
   app.use((req, res, next) => {
@@ -215,7 +248,7 @@ function createApp({
       if (!allowAnyOrigin) res.vary('Origin');
       res.setHeader(
         'Access-Control-Expose-Headers',
-        'Accept-Ranges, Content-Length, Content-Range, Content-Disposition, Retry-After',
+        'Accept-Ranges, Content-Length, Content-Range, Content-Disposition, Retry-After, Server-Timing',
       );
     } else if (req.method === 'OPTIONS') {
       res.sendStatus(403);
@@ -270,20 +303,21 @@ function createApp({
     }
   }
 
-  async function extractStream(videoId, profile) {
-    if (innertubeResolver) {
+  async function extractStream(videoId, profile, getYtdlp = () => extractWithYtdlp(videoId, profile)) {
+    const resolver = profile === 'canvas' ? canvasInnertubeResolver : innertubeResolver;
+    if (resolver) {
       try {
-        return await innertubeResolver(videoId, profile);
+        return await resolver(videoId, profile);
       } catch (error) {
         logger.warn?.(`[stream] ${videoId} Innertube failed, falling back to yt-dlp`, error.message);
       }
     }
-    return extractWithYtdlp(videoId, profile);
+    return getYtdlp();
   }
 
   function extractWithYtdlp(videoId, profile) {
     return new Promise((resolve, reject) => {
-      const sourceUrl = `https://music.youtube.com/watch?v=${videoId}`;
+      const sourceUrl = `https://${profile === 'canvas' ? 'www' : 'music'}.youtube.com/watch?v=${videoId}`;
       let extractor;
       let extractorLog = '';
       let extractorOutput = '';
@@ -303,7 +337,7 @@ function createApp({
         extractor = spawnProcess(downloaderPath, [
           '--dump-single-json',
           '--skip-download',
-          '--format', AUDIO_FORMATS[profile],
+          '--format', STREAM_FORMATS[profile],
           '--no-playlist',
           '--quiet',
           '--no-warnings',
@@ -372,6 +406,7 @@ function createApp({
           httpHeaders,
           resolveMs: Date.now() - startedAt,
           resolver: 'ytdlp',
+          duration: Number.isFinite(streamInfo.duration) && streamInfo.duration > 0 ? streamInfo.duration : null,
         });
       });
     });
@@ -385,7 +420,8 @@ function createApp({
     const pending = pendingResolutions.get(key);
     if (pending) return { promise: pending, source: 'shared' };
 
-    if (activeResolvers >= options.maxConcurrentResolvers) {
+    const canvasLimit = Math.max(1, options.maxConcurrentResolvers - 1);
+    if (activeResolvers >= options.maxConcurrentResolvers || (profile === 'canvas' && (activeResolvers >= canvasLimit || activeCanvasResolvers >= 1))) {
       return {
         promise: Promise.reject(new StreamError('Too many stream resolutions in progress', 503)),
         source: 'limited',
@@ -395,23 +431,46 @@ function createApp({
     const preferYtdlp = (ytdlpPreferredUntil.get(key) ?? 0) > Date.now();
     if (!preferYtdlp) ytdlpPreferredUntil.delete(key);
     activeResolvers += 1;
-    const promise = (preferYtdlp ? extractWithYtdlp(videoId, profile) : extractStream(videoId, profile))
+    if (profile === 'canvas') activeCanvasResolvers += 1;
+    const getYtdlp = () => preparedYtdlp(key, videoId, profile);
+    if (!preferYtdlp && innertubeResolver && prepareYtdlpInParallel && profile !== 'canvas'
+      && pendingYtdlp.size < options.maxConcurrentResolvers) {
+      // Prepare the fallback immediately, without delaying the Innertube response.
+      void getYtdlp().catch((error) => logger.warn?.(`[stream] ${videoId} background yt-dlp failed`, error.message));
+    }
+    const promise = (preferYtdlp ? getYtdlp() : extractStream(videoId, profile, getYtdlp))
       .then((result) => {
         cacheResolution(key, result);
         return result;
       })
       .finally(() => {
         activeResolvers -= 1;
+        if (profile === 'canvas') activeCanvasResolvers -= 1;
         pendingResolutions.delete(key);
       });
     pendingResolutions.set(key, promise);
     return { promise, source: 'miss' };
   }
 
-  // Apaga a entrada do cache e resolve de novo só pelo yt-dlp.
-  function refreshWithYtdlp(key, videoId, profile) {
+  function preparedYtdlp(key, videoId, profile) {
+    const cached = getCachedResolution(`ytdlp:${key}`);
+    if (cached) return Promise.resolve(cached);
+    const pending = pendingYtdlp.get(key);
+    if (pending) return pending;
+    const promise = extractWithYtdlp(videoId, profile).then((result) => {
+      cacheResolution(`ytdlp:${key}`, result);
+      return result;
+    }).finally(() => pendingYtdlp.delete(key));
+    pendingYtdlp.set(key, promise);
+    return promise;
+  }
+
+  // Apaga a entrada do cache e usa a resolução yt-dlp já preparada, se disponível.
+  function refreshWithYtdlp(key, videoId, profile, invalidatePrepared = false) {
     cache.delete(key);
-    return extractWithYtdlp(videoId, profile).then((result) => {
+    // A failed yt-dlp URL must be resolved again, not served from the prepared cache.
+    if (invalidatePrepared) cache.delete(`ytdlp:${key}`);
+    return preparedYtdlp(key, videoId, profile).then((result) => {
       cacheResolution(key, result);
       return result;
     });
@@ -456,6 +515,45 @@ function createApp({
     }
   }
 
+  app.get('/metadata/artist-biography', async (req, res) => {
+    const name = typeof req.query.name === 'string' ? req.query.name.trim() : '';
+    const language = req.query.language === 'en' ? 'en' : 'pt';
+    const channelId = typeof req.query.channelId === 'string' && /^UC[\w-]{22}$/.test(req.query.channelId) ? req.query.channelId : '';
+    if (!name || name.length > 200) return res.status(400).json({ error: 'invalid_artist' });
+    try {
+      return res.json(await artistBiography(name, language, channelId));
+    } catch (error) {
+      logger.warn?.('[biography] Artist lookup failed', { message: error instanceof Error ? error.message : String(error) });
+      return res.status(502).json({ error: 'artist_biography_unavailable' });
+    }
+  });
+
+  app.get('/metadata/artist', async (req, res) => {
+    const title = typeof req.query.title === 'string' ? req.query.title.trim() : '';
+    const duration = Number(req.query.duration);
+    if (!title || title.length > 200 || !Number.isFinite(duration) || duration <= 0 || duration > 86400) {
+      return res.status(400).json({ error: 'invalid_metadata_query' });
+    }
+    const results = await Promise.allSettled([musicBrainzArtist(title, duration), itunesArtist(title, duration)]);
+    const found = results.flatMap((result) => result.status === 'fulfilled' && result.value ? [result.value] : []);
+    const unique = new Map(found.map((name) => [name.normalize('NFKC').toLocaleLowerCase().trim(), name]));
+    if (unique.size > 1) return res.json({ artist: null });
+    if (unique.size === 1) return res.json({ artist: [...unique.values()][0] });
+    if (results.some((result) => result.status === 'rejected')) return res.status(503).json({ error: 'metadata_unavailable' });
+    return res.json({ artist: null });
+  });
+
+  app.get('/metadata/recording', async (req, res) => {
+    const title = typeof req.query.title === 'string' ? req.query.title.trim() : '';
+    const artist = typeof req.query.artist === 'string' ? req.query.artist.trim() : '';
+    const duration = Number(req.query.duration);
+    if (!title || title.length > 200 || !artist || artist.length > 200 || !Number.isFinite(duration) || duration <= 0 || duration > 86400) {
+      return res.status(400).json({ error: 'invalid_metadata_query' });
+    }
+    try { return res.json({ recording: await itunesArtist.metadata(title, artist, duration) }); }
+    catch { return res.status(503).json({ error: 'metadata_unavailable' }); }
+  });
+
   app.get('/catalog/search', (req, res) => {
     const query = typeof req.query.q === 'string' ? req.query.q.trim() : '';
     const type = req.query.type;
@@ -463,14 +561,25 @@ function createApp({
       res.status(400).json({ error: 'invalid_catalog_query' });
       return;
     }
-    if (type !== 'song' && type !== 'artist') {
+    if (!['song', 'artist', 'album', 'playlist', 'video'].includes(type)) {
       res.status(400).json({ error: 'invalid_catalog_type' });
       return;
     }
     void withCatalog(res, async (client) => {
       const result = await client.music.search(query, { type });
-      if (type === 'artist') return result.artists?.contents ?? [];
-      return result.songs?.contents ?? result.contents?.flatMap((section) => section.contents ?? []) ?? [];
+      const key = { artist: 'artists', song: 'songs', video: 'videos', album: 'albums', playlist: 'playlists' }[type];
+      return result[key]?.contents ?? result.contents?.flatMap((section) => section.contents ?? []) ?? [];
+    });
+  });
+
+  app.get('/catalog/youtube-search', (req, res) => {
+    const query = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    if (!query || query.length > MAX_CATALOG_QUERY_LENGTH) return res.status(400).json({ error: 'invalid_catalog_query' });
+    void withCatalog(res, async (client) => {
+      const page = await client.search(query, { type: 'video' });
+      return (page.results ?? []).filter((item) => typeof item.video_id === 'string' && VIDEO_ID_PATTERN.test(item.video_id))
+        .slice(0, 40).map((item) => ({ video_id: item.video_id, title: item.title?.toString?.() ?? '',
+          author: { name: item.author?.name ?? '', channel_id: item.author?.id ?? item.author?.channel_id }, duration: item.duration ?? null, thumbnails: item.thumbnails ?? [] }));
     });
   });
 
@@ -488,6 +597,18 @@ function createApp({
     });
   });
 
+  app.get('/catalog/channel/:id', (req, res) => {
+    const { id } = req.params;
+    if (!/^UC[A-Za-z0-9_-]{22}$/.test(id)) return res.status(400).json({ error: 'invalid_catalog_id' });
+    void withCatalog(res, async (client) => {
+      const { metadata } = await client.getChannel(id);
+      const handle = metadata.vanity_channel_url?.match(/\/(@[^/?#]+)\/?$/)?.[1] ?? null;
+      const imageUrl = (metadata.avatar ?? []).reduce(
+        (best, image) => !best || image.width > best.width ? image : best, null)?.url ?? null;
+      return { title: metadata.title ?? '', handle, imageUrl };
+    });
+  });
+
   app.get('/catalog/artist/:id', (req, res) => {
     if (!CATALOG_ID_PATTERN.test(req.params.id)) {
       res.status(400).json({ error: 'invalid_catalog_id' });
@@ -495,6 +616,14 @@ function createApp({
     }
     void withCatalog(res, async (client) => {
       const page = await client.music.getArtist(req.params.id);
+      let artistThumbnails = [];
+      try {
+        const response = await client.actions.execute('/browse', { browseId: req.params.id, client: 'YTMUSIC' });
+        const header = response.data?.header?.musicImmersiveHeaderRenderer;
+        artistThumbnails = header?.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails ?? [];
+      } catch (error) {
+        logger.warn?.('[catalog] Could not load artist monthly audience', error);
+      }
       let allSongs = [];
       try {
         const allSongsPage = await page.getAllSongs();
@@ -502,7 +631,7 @@ function createApp({
       } catch (error) {
         logger.warn?.('[catalog] Could not load the complete artist song list', error);
       }
-      return { header: page.header, sections: page.sections, allSongs };
+      return { header: page.header, sections: page.sections, allSongs, artistThumbnails };
     });
   });
 
@@ -545,8 +674,10 @@ function createApp({
       return;
     }
     void withCatalog(res, async (client) => {
-      const page = await client.music.getUpNext(req.params.videoId, true);
-      return page.contents ?? [];
+      const seedOnly = req.query.seed === '1';
+      const page = await client.music.getUpNext(req.params.videoId, !seedOnly);
+      const contents = page.contents ?? [];
+      return seedOnly ? contents.filter((item) => item?.video_id === req.params.videoId || item?.id === req.params.videoId) : contents;
     });
   });
 
@@ -747,6 +878,89 @@ function createApp({
     })();
   });
 
+  // Serve um excerto curto, sem guardar o vídeo no disco nem no dispositivo.
+  app.get('/canvas/:videoId', (req, res) => {
+    const { videoId } = req.params;
+    if (!VIDEO_ID_PATTERN.test(videoId)) return res.status(400).json({ error: 'invalid_video_id' });
+    const cached = clipCache.get(videoId);
+    if (cached && cached.expiresAt > Date.now()) {
+      const range = parseClientRange(req.headers.range);
+      if (range.requested && range.start >= cached.buffer.length) return res.status(416).set('Content-Range', `bytes */${cached.buffer.length}`).end();
+      const end = range.end === null ? cached.buffer.length - 1 : Math.min(range.end, cached.buffer.length - 1);
+      const body = range.requested ? cached.buffer.subarray(range.start, end + 1) : cached.buffer;
+      res.set({ 'Content-Type': 'video/mp4', 'Accept-Ranges': 'bytes', 'Content-Length': String(body.length), 'Cache-Control': 'no-store' });
+      if (range.requested) res.status(206).set('Content-Range', `bytes ${range.start}-${end}/${cached.buffer.length}`);
+      return res.end(body);
+    }
+    clipCache.delete(videoId);
+    if (activeClips >= 2) { res.setHeader('Retry-After', '2'); return res.status(503).json({ error: 'server_busy' }); }
+    activeClips += 1;
+    let child;
+    let cancelled = false;
+    let released = false;
+    let timeout;
+    const release = () => { if (!released) { released = true; activeClips -= 1; } clearTimeout(timeout); };
+    res.once('close', () => { cancelled = true; if (child && child.exitCode === null) child.kill('SIGTERM'); release(); });
+    const resolveCanvas = async () => {
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        if (cancelled) return null;
+        const { promise, source } = resolveStream(videoId, 'canvas');
+        if (source !== 'limited') return promise;
+        await promise.catch(() => {});
+        if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 750));
+      }
+      throw new StreamError('Too many stream resolutions in progress', 503);
+    };
+    resolveCanvas().then((stream) => {
+      if (cancelled || !stream) return;
+      if (!Number.isFinite(stream.duration) || stream.duration <= 0) throw new StreamError('Video duration unavailable', 502);
+      const start = stream.duration / 2;
+      // O proxy limita cada pedido upstream a um bloco e permite ao FFmpeg procurar
+      // no ficheiro sem transferir toda a parte anterior do vídeo.
+      const address = req.socket.localAddress;
+      const host = address.includes(':') ? `[${address}]` : address;
+      const inputUrl = `http://${host}:${req.socket.localPort}/stream/${videoId}?profile=canvas`;
+      child = spawnClipProcess(ffmpegPath, [
+        '-hide_banner', '-loglevel', 'error', '-nostdin',
+        '-ss', String(start), '-i', inputUrl, '-t', '8', '-an', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '24',
+        '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-frag_duration', '1000000', '-f', 'mp4', 'pipe:1',
+      ], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      let errors = '';
+      let clipBytes = 0;
+      let clipChunks = [];
+      child.stdout.on('data', (chunk) => {
+        clipBytes += chunk.length;
+        if (clipChunks && clipBytes <= 16 * 1024 * 1024) clipChunks.push(chunk);
+        else clipChunks = null;
+      });
+      child.stderr.on('data', (data) => { errors = `${errors}${data}`.slice(-MAX_LOG_LENGTH); });
+      child.once('error', (error) => {
+        if (!cancelled) { logger.warn?.('[canvas] ffmpeg failed', error.message); if (!res.headersSent) res.status(502).json({ error: 'canvas_unavailable' }); else res.destroy(); }
+        release();
+      });
+      child.stdout.once('data', () => { if (!cancelled && !res.headersSent) { res.type('video/mp4'); res.setHeader('Cache-Control', 'no-store'); } });
+      child.stdout.pipe(res, { end: false });
+      child.once('close', (code) => {
+        if (!cancelled) {
+          if (code === 0 && res.headersSent) {
+            if (clipChunks) {
+              clipCache.delete(videoId);
+              clipCache.set(videoId, { buffer: Buffer.concat(clipChunks), expiresAt: Date.now() + 5 * 60_000 });
+              while (clipCache.size > 6) clipCache.delete(clipCache.keys().next().value);
+            }
+            res.end();
+          }
+          else { logger.warn?.('[canvas] clip failed', { code, message: errors }); if (!res.headersSent) res.status(502).json({ error: 'canvas_unavailable' }); else res.destroy(); }
+        }
+        release();
+      });
+      timeout = setTimeout(() => { if (child?.exitCode === null) child.kill('SIGTERM'); }, options.extractorTimeoutMs);
+    }).catch((error) => {
+      if (!cancelled) { if (error.statusCode === 503) res.setHeader('Retry-After', '2'); res.status(error.statusCode || 502).json({ error: 'canvas_unavailable' }); }
+      release();
+    });
+  });
+
   app.get('/stream/:videoId', (req, res) => {
     const { videoId } = req.params;
     if (!VIDEO_ID_PATTERN.test(videoId)) {
@@ -754,7 +968,7 @@ function createApp({
       return;
     }
     const profile = req.query.profile ?? 'standard';
-    if (typeof profile !== 'string' || !Object.hasOwn(AUDIO_FORMATS, profile)) {
+    if (typeof profile !== 'string' || !Object.hasOwn(STREAM_FORMATS, profile)) {
       res.status(400).json({ error: 'invalid_playback_profile' });
       return;
     }
@@ -768,6 +982,7 @@ function createApp({
     let resolver = null;
     let resolveMs = 0;
     let resolutionCompletedAt = requestStartedAt;
+    let resolutionWaitMs = 0;
     let upstreamMs = null;
     let firstByteMs = null;
     let responseStatus = 502;
@@ -784,6 +999,7 @@ function createApp({
         resolutionSource,
         resolver,
         resolveMs,
+        resolutionWaitMs,
         upstreamMs,
         firstByteMs,
         chunks: chunksRequested,
@@ -909,6 +1125,7 @@ function createApp({
         if (status === 200 && from === 0 && !headersSent) {
           // O upstream ignorou Range: o corpo é o ficheiro completo, enviado como 200.
           upstreamMs = Date.now() - resolutionCompletedAt;
+          res.setHeader('Server-Timing', `resolution;dur=${resolutionWaitMs}, upstream;dur=${upstreamMs}`);
           for (const name of FORWARDED_RESPONSE_HEADERS) {
             const value = response.headers[name];
             if (value !== undefined) res.setHeader(name, value);
@@ -956,6 +1173,7 @@ function createApp({
           res.status(responseStatus);
           headersSent = true;
           upstreamMs = Date.now() - resolutionCompletedAt;
+          res.setHeader('Server-Timing', `resolution;dur=${resolutionWaitMs}, upstream;dur=${upstreamMs}`);
         } else if (blockTotal !== total) {
           response.resume();
           fail(new Error('Upstream audio size changed between blocks'), 'upstream');
@@ -992,6 +1210,7 @@ function createApp({
       resolver = stream.resolver;
       resolveMs = stream.resolveMs;
       resolutionCompletedAt = Date.now();
+      resolutionWaitMs = resolutionCompletedAt - requestStartedAt;
       if (resolver === 'innertube') {
         startChunked(stream);
         return;
@@ -1011,7 +1230,7 @@ function createApp({
         };
         const openUpstream = (targetUrl, redirectsLeft) => {
           startUpstreamTimer();
-          upstreamRequest = requestUpstream(targetUrl, { headers: upstreamHeaders }, (response) => {
+          upstreamRequest = requestUpstream(targetUrl, { headers: upstreamHeaders, agent: upstreamAgent }, (response) => {
             const status = response.statusCode || 502;
             const location = response.headers.location;
             if ([301, 302, 303, 307, 308].includes(status) && location && !cancelled && !res.destroyed) {
@@ -1043,6 +1262,7 @@ function createApp({
             clearTimeout(upstreamTimer);
             upstreamResponse = response;
             upstreamMs = Date.now() - resolutionCompletedAt;
+            res.setHeader('Server-Timing', `resolution;dur=${resolutionWaitMs}, upstream;dur=${upstreamMs}`);
             if (cancelled || res.destroyed) {
               response.destroy();
               return;
@@ -1100,7 +1320,7 @@ function createApp({
       retriedWithYtdlp = true;
       clearTimeout(upstreamTimer);
       logger.warn?.(`[stream] ${videoId} upstream ${status} on ${resolver} URL, retrying with yt-dlp`);
-      refreshWithYtdlp(cacheKey, videoId, profile)
+      refreshWithYtdlp(cacheKey, videoId, profile, resolver === 'ytdlp')
         .then(startStream)
         .catch((error) => fail(error, 'resolver'));
     };
@@ -1146,17 +1366,15 @@ function createApp({
 }
 
 const app = createApp();
-module.exports = { app, createApp };
+module.exports = { app, createApp, chooseCanvasFormat };
 
 if (require.main === module) {
   const port = Number(process.env.PORT) || 4000;
-  if (process.env.YT_RESOLVER !== 'ytdlp') {
-    getInnertubeSession().then(
-      () => console.log('[stream] Innertube session ready'),
-      (error) => console.error('[stream] Innertube warm-up failed', error.message),
-    );
-  }
-  app.listen(port, '0.0.0.0', () => {
+  getInnertubeSession().then(
+    () => console.log('[stream] Innertube session ready'),
+    (error) => console.error('[stream] Innertube warm-up failed', error.message),
+  );
+  app.listen(port, process.env.HOST || '0.0.0.0', () => {
     console.log(`[stream] The server is online on port ${port}`);
   });
 }

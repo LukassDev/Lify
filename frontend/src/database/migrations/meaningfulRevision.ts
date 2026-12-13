@@ -1,7 +1,7 @@
 // Re-saving identical metadata is common during startup and playback. It must
 // not make an otherwise synchronized device appear to have conflicting edits.
 const columns: Record<string, string[]> = {
-  tracks: ['id', 'source', 'source_id', 'title', 'artist', 'album', 'duration_sec', 'artwork_url'],
+  tracks: ['id', 'source', 'source_id', 'title', 'artist', 'album', 'duration_sec', 'artwork_url', 'genre'],
   playlists: ['id', 'name', 'description', 'created_at', 'updated_at', 'cover_url', 'pinned'],
   playlist_tracks: ['id', 'playlist_id', 'track_id', 'position', 'added_at'],
   favorites: ['track_id', 'added_at'],

@@ -7,15 +7,9 @@ const MAX_HISTORY = 500;
 export async function recordPlay(db: Db, track: Track, at = Date.now()): Promise<void> {
   await db.withTransactionAsync(async () => {
     await upsertTrack(db, track);
-    // evita duplicar a mesma faixa em sequência (ex.: repeat one)
-    const last = await db.getFirstAsync<{ track_id: string }>(
-      'SELECT track_id FROM history ORDER BY played_at DESC, id DESC LIMIT 1');
-    if (last?.track_id === track.id) {
-      await db.runAsync(
-        'UPDATE history SET played_at = ? WHERE id = (SELECT id FROM history ORDER BY played_at DESC, id DESC LIMIT 1)', at);
-    } else {
-      await db.runAsync('INSERT INTO history (track_id, played_at) VALUES (?, ?)', track.id, at);
-    }
+    await db.runAsync('INSERT INTO history (track_id, played_at) VALUES (?, ?)', track.id, at);
+    await db.runAsync(`INSERT INTO listening_events(track_id, occurred_at, seconds, plays) VALUES (?, ?, 0, 1)
+      ON CONFLICT(track_id, occurred_at) DO UPDATE SET plays = plays + 1`, track.id, Math.floor(at / 60000) * 60000);
     await db.runAsync(
       `DELETE FROM history WHERE id NOT IN (SELECT id FROM history ORDER BY played_at DESC, id DESC LIMIT ${MAX_HISTORY})`);
   });
@@ -29,5 +23,7 @@ export async function listHistory(db: Db, limit = 100): Promise<HistoryEntry[]> 
 }
 
 export async function clearHistory(db: Db): Promise<void> {
-  await db.runAsync('DELETE FROM history');
+  await db.withTransactionAsync(async () => {
+    await db.runAsync('DELETE FROM history');
+  });
 }

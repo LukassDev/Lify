@@ -6,9 +6,9 @@ import { Button } from './Button';
 import { Dialog } from './Overlays';
 
 /** Janela simples para pedir um texto (criar/renomear playlist). */
-export function TextPromptModal({ visible, title, initialValue = '', placeholder, confirmLabel, error, onSubmit, onClose }: {
+export function TextPromptModal({ visible, title, initialValue = '', placeholder, confirmLabel, error, maxLength, onSubmit, onClose }: {
   visible: boolean; title: string; initialValue?: string; placeholder?: string; confirmLabel: string;
-  error?: string | null; onSubmit: (value: string) => void; onClose: () => void;
+  error?: string | null; maxLength?: number; onSubmit: (value: string) => void; onClose: () => void;
 }) {
   useTranslation();
   const [value, setValue] = useState(initialValue);
@@ -18,7 +18,7 @@ export function TextPromptModal({ visible, title, initialValue = '', placeholder
     <Dialog visible={visible} onClose={onClose} title={title}>
       <View style={s.content}>
           <TextInput
-            autoFocus value={value} onChangeText={setValue} onSubmitEditing={() => onSubmit(value)}
+            autoFocus value={value} onChangeText={setValue} onSubmitEditing={() => onSubmit(value)} maxLength={maxLength}
             placeholder={placeholder} placeholderTextColor={colors.textFaint} returnKeyType="done" selectionColor={colors.accent} style={s.input}
           />
           {error ? <Text style={s.err}>{error}</Text> : null}

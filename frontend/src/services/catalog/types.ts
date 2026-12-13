@@ -7,10 +7,17 @@ export interface StreamInfo {
   expiresAt: number | null;
 }
 
+export interface ChannelProfile {
+  title: string;
+  handle: string | null;
+  imageUrl: string | null;
+}
+
 export interface CatalogArtist {
   id: string;
   name: string;
   subtitle: string;
+  handle?: string | null;
   imageUrl: string | null;
 }
 
@@ -19,6 +26,7 @@ export interface ArtistCollectionItem {
   title: string;
   subtitle: string;
   imageUrl: string | null;
+  artistName?: string;
   kind: 'album' | 'single' | 'ep' | 'playlist' | 'track';
   track?: Track;
 }
@@ -31,6 +39,7 @@ export interface CatalogCollection {
 }
 
 export interface ArtistProfile extends CatalogArtist {
+  bannerUrl?: string | null;
   description: string;
   tracks: Track[];
   albums: ArtistCollectionItem[];
@@ -46,7 +55,10 @@ export interface ArtistProfile extends CatalogArtist {
  */
 export interface CatalogProvider {
   search(query: string): Promise<Track[]>;
+  searchYouTube(query: string): Promise<Track[]>;
   searchArtists(query: string): Promise<CatalogArtist[]>;
+  searchCollections(query: string, kind: 'album' | 'playlist'): Promise<ArtistCollectionItem[]>;
+  searchVideos(query: string): Promise<Track[]>;
   getArtist(id: string): Promise<ArtistProfile>;
   getCollection(id: string, kind: 'album' | 'playlist'): Promise<CatalogCollection>;
   suggestions(query: string): Promise<string[]>;

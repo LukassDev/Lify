@@ -49,9 +49,19 @@ export async function runMigrations(
 
   for (const m of list) {
     if (m.version <= current) continue;
-    // PRAGMA não aceita parâmetros; version é um inteiro controlado por nós.
-    const sql = `BEGIN;\n${m.sql}\nPRAGMA user_version = ${m.version};\nCOMMIT;`;
     try {
+      let repair = '';
+      if (m.version === 15 && m.name === 'repair-recording-identities') {
+        // A versão 14 de desenvolvimento existiu em dois formatos. Acrescenta
+        // apenas colunas ausentes e deixa identidades antigas sem assinatura,
+        // para serem verificadas novamente sem arriscar associações erradas.
+        for (const [name, type] of [['title', 'TEXT'], ['artist', 'TEXT'], ['duration_sec', 'REAL']] as const) {
+          const found = await db.getFirstAsync<{ count: number }>(`SELECT COUNT(*) AS count FROM pragma_table_info('recording_identities') WHERE name = '${name}'`);
+          if (!found?.count) repair += `ALTER TABLE recording_identities ADD COLUMN ${name} ${type};\n`;
+        }
+      }
+      // PRAGMA não aceita parâmetros; version é um inteiro controlado por nós.
+      const sql = `BEGIN;\n${repair}${m.sql}\nPRAGMA user_version = ${m.version};\nCOMMIT;`;
       await db.execAsync(sql);
     } catch (error) {
       await rollbackQuietly(db);

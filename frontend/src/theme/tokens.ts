@@ -1,6 +1,6 @@
 /**
  * Design tokens do Lify. Identidade própria: fundo grafite com leve tom azul-violeta
- * e acento verde-menta. Para trocar o acento do app inteiro, mude só `accent`/`accentSoft`.
+ * e acento azul suave. Para trocar o acento do app inteiro, mude só `accent`/`accentSoft`.
  */
 export const colors = {
   bg: '#121212',
@@ -11,8 +11,8 @@ export const colors = {
   text: '#FFFFFF',
   textMuted: '#A8A8A8',
   textFaint: '#A7A7A7',
-  accent: '#C6E27A',
-  accentSoft: 'rgba(198, 226, 122, 0.16)',
+  accent: '#8FBEE8',
+  accentSoft: 'rgba(143, 190, 232, 0.16)',
   accentText: '#000000',
   danger: '#F15E6C',
   overlay: 'rgba(0, 0, 0, 0.60)',

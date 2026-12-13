@@ -3,8 +3,10 @@ import { getDb } from '@/database/client';
 import { getDeviceDb } from '@/database/device';
 import type { Db } from '@/database/types';
 import { throwIfBackupCancelled } from './cancellation';
+import { waitForListeningWrites } from '@/services/audio/listeningStats';
 
 export async function cloneSharedDatabase(): Promise<SQLite.SQLiteDatabase> {
+  await waitForListeningWrites();
   const copy = await SQLite.openDatabaseAsync(':memory:', { useNewConnection: true });
   try {
     await SQLite.backupDatabaseAsync({ sourceDatabase: await getDb(), destDatabase: copy });

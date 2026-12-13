@@ -64,7 +64,7 @@ export function dropRecommended(q: QueueState): QueueState {
   return {
     items: q.items.slice(0, q.recStart),
     index: q.index,
-    shuffleSource: q.shuffleSource?.slice(0, q.recStart),
+    ...(q.shuffleSource ? { shuffleSource: q.shuffleSource.slice(0, q.recStart) } : {}),
   };
 }
 
@@ -95,6 +95,7 @@ export function moveQueueItem(q: QueueState, from: number, to: number): QueueSta
     else if (from >= recStart && to < recStart) recStart += 1;
   }
   const next: QueueState = { items: moveItem(q.items, from, to), index };
+  if (q.shuffleSource) next.shuffleSource = q.shuffleSource;
   if (recStart !== undefined) next.recStart = recStart;
   return next;
 }
