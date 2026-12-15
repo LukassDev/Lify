@@ -27,12 +27,19 @@
         "FOREGROUND_SERVICE_MEDIA_PLAYBACK",
         "WAKE_LOCK"
       ]
-    },  
+    },
     "plugins": [
       "expo-router",
       "expo-sqlite",
       "expo-background-task",
-      ["expo-build-properties", { "android": { "usesCleartextTraffic": true } }],
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "usesCleartextTraffic": true
+          }
+        }
+      ],
       [
         "expo-splash-screen",
         {
@@ -46,7 +53,7 @@
     "extra": {
       "router": {},
       "eas": {
-        "projectId": "f25db330-6368-4234-9543-47e18cea226b"
+        "projectId": "e2b643d5-8156-472d-a5c3-6f152cacc4c5"
       }
     }
   }

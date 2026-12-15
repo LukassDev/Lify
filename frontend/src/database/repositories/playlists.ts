@@ -106,6 +106,10 @@ export async function setPlaylistDescription(db: Db, id: number, description: st
   await db.runAsync('UPDATE playlists SET description = ?, updated_at = ? WHERE id = ?', clean || null, Date.now(), id);
 }
 
+export async function setPlaylistCover(db: Db, id: number, coverUrl: string): Promise<void> {
+  await db.runAsync('UPDATE playlists SET cover_url = ?, updated_at = ? WHERE id = ?', coverUrl, Date.now(), id);
+}
+
 export async function deletePlaylist(db: Db, id: number): Promise<void> {
   await db.runAsync('DELETE FROM playlists WHERE id = ?', id);
 }

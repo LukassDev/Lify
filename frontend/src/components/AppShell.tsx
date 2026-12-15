@@ -4,6 +4,7 @@ import { usePathname, useRouter } from 'expo-router';
 import { IconButton, MiniPlayer, ServerNotice } from '@/components';
 import { NAV_ITEMS, NavigationItemContent } from '@/components/spotify-clone';
 import { t } from '@/i18n';
+import { returnToHome } from '@/utils/homeNavigation';
 import { colors, font, radius, spacing } from '@/theme/tokens';
 
 export function AppShell({ children }: { children: ReactNode }) {
@@ -70,7 +71,7 @@ function DesktopSidebar({ expanded }: { expanded: boolean }) {
               accessibilityRole="tab"
               accessibilityState={{ selected: active }}
               accessibilityLabel={item.label()}
-              onPress={() => router.navigate(item.href)}
+              onPress={() => { if (item.href === '/') returnToHome(); router.navigate(item.href); }}
               style={[s.navItem, expanded && s.navItemExpanded]}
             >
               <NavigationItemContent

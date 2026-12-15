@@ -3,13 +3,15 @@ export const SUPABASE_SETUP_SQL = `
 create sequence if not exists public.lify_sync_version;
 create table if not exists public.lify_sync_records (
   user_id uuid not null references auth.users(id) on delete cascade,
-  kind text not null check (kind in ('playlist','favorite','preference')),
+  kind text not null check (kind in ('playlist','favorite','preference','listening','canvas')),
   entity_key text not null check (length(entity_key) between 1 and 512),
   payload jsonb,
   version bigint not null default nextval('public.lify_sync_version'),
   primary key (user_id,kind,entity_key),
   check (payload is null or octet_length(payload::text) <= 1048576)
 );
+alter table public.lify_sync_records drop constraint if exists lify_sync_records_kind_check;
+alter table public.lify_sync_records add constraint lify_sync_records_kind_check check (kind in ('playlist','favorite','preference','listening','canvas'));
 create index if not exists lify_sync_user_version on public.lify_sync_records(user_id,version);
 create table if not exists public.lify_sync_operations (
   user_id uuid not null references auth.users(id) on delete cascade,

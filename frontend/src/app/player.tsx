@@ -1,3 +1,4 @@
+import { savedCanvas, saveCanvas, subscribeCanvas } from '@/services/canvasSelection';
 import { isMissingArtist, splitArtistCredits } from '@/utils/artist';
 import { useEffect, useRef, useState } from 'react';
 import { AccessibilityInfo, ActivityIndicator, Animated, AppState, FlatList, Platform, Pressable, StyleSheet, Text, View, useWindowDimensions, type StyleProp, type TextStyle } from 'react-native';
@@ -154,6 +155,7 @@ export default function PlayerScreen() {
     })).then((choices) => { if (active) setArtistChoices(choices); });
     return () => { active = false; };
   }, [artistChooserOpen, artistNamesKey, track?.source, track?.sourceId]);
+  useEffect(() => subscribeCanvas((id) => { if (id === track?.id) setCanvasSearchVersion((v) => v + 1); }), [track?.id]);
   useEffect(() => {
     let active = true;
     const notifySearch = canvasManualSearch.current;
@@ -169,12 +171,15 @@ export default function PlayerScreen() {
         const settings = await settingsRepo.loadSettings(await getDb());
         const baseUrl = getStreamServerUrl(settings);
         const primaryId = preferredCanvasVideoId(track);
-        const id = await findVideoForCanvas(track, baseUrl).catch((error: unknown) => {
+        const existing = await savedCanvas(track.id);
+        const id = existing ?? await findVideoForCanvas(track, baseUrl).catch((error: unknown) => {
           if (!primaryId) throw error;
           console.warn('[canvas] Video search failed; using track video', error);
           return null;
         }) ?? primaryId;
-        if (active && id) setCanvas({ trackId: track.id, uri: `${baseUrl}/canvas/${encodeURIComponent(id)}`, videoId: id, primary: id === primaryId });
+        if (id && !existing) await saveCanvas(track.id, id, true);
+        const selected = id ? await savedCanvas(track.id) : null;
+        if (active && selected) setCanvas({ trackId: track.id, uri: `${baseUrl}/canvas/${encodeURIComponent(selected)}`, videoId: selected, primary: selected === primaryId });
         else if (active && notifySearch) showToast(t('player.videoUnavailable'), { icon: 'warning-outline' });
       })().catch((error: unknown) => {
         if (active) {
@@ -235,13 +240,7 @@ export default function PlayerScreen() {
         }
         return;
       }
-      failedCanvasIds.current.add(failed.videoId);
-      if (failedCanvasIds.current.size >= 4) return;
-      const base = getStreamServerUrl(await settingsRepo.loadSettings(await getDb()));
-      const id = await findVideoForCanvas(track, base, [...failedCanvasIds.current]);
-      if (canvasRequestId.current === requestId && id) {
-        setCanvas({ trackId: track.id, uri: `${base}/canvas/${encodeURIComponent(id)}`, videoId: id, primary: false });
-      }
+      // Keep the selected video even when the server is temporarily unavailable.
     })().catch((error: unknown) => console.warn('[canvas] Alternate video search failed', error))
       .finally(() => { if (canvasRequestId.current === requestId) setCanvasSearching(false); });
   };

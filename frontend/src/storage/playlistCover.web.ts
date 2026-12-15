@@ -4,7 +4,8 @@ import { pickWebFiles } from './webFiles';
 export async function pickPlaylistCover(): Promise<string | null> {
   const [file] = await pickWebFiles('image/*');
   if (!file) return null;
-  if (file.size > 10 * 1024 * 1024) throw new Error(t('playlist.coverTooLarge'));
+  if (!/^image\/(jpeg|png|webp|gif)$/.test(file.type)) throw new Error(t('playlist.coverPickFailed'));
+  if (file.size > 600 * 1024) throw new Error(t('playlist.coverTooLarge'));
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {

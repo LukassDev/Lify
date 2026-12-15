@@ -1,6 +1,13 @@
 import type { Dictionary } from './pt';
 
 export const en: Dictionary = {
+  'canvas.searchError': 'Could not search videos. Check your connection and configured server',
+  'canvas.musicFallback': 'YouTube Music results: regular search is unavailable.',
+  'canvas.correct': 'Correct canvas video',
+  'canvas.placeholder': 'Search YouTube or paste URL',
+  'canvas.search': 'Search or use URL',
+  'canvas.saved': 'Video saved',
+  'canvas.empty': 'No videos found',
   'supabase.networkTitle': "An Internet connection is required",
   'supabase.networkMessage': "Supabase sync is enabled. Lify needs a connection to the backup server. Sync requires Internet access. Retry or continue without sync using the last saved local data.",
   'supabase.continueLocal': "Continue with local data",
@@ -324,7 +331,7 @@ export const en: Dictionary = {
   'playlist.createPrompt': 'Give your playlist a name',
   'playlist.createHint': 'Add an image and choose a name to get started.',
   'playlist.createHintWeb': 'Add a cover image and give your playlist a name to get started.',
-  'playlist.coverTooLarge': 'Choose an image smaller than 10 MB.',
+  'playlist.coverTooLarge': 'Choose an image smaller than 600 KB.',
   'playlist.addCover': 'Add playlist image',
   'playlist.changeCover': 'Change playlist image',
   'playlist.coverPickFailed': 'Could not select the image.',

@@ -18,6 +18,7 @@ import { ConfirmDialog, SheetDivider, SheetHeader, SheetRow, showToast } from '.
 import { PlaylistPickerModal } from './PlaylistPickerModal';
 import { TextPromptModal } from './TextPromptModal';
 import { setTrackArtist } from '@/services/trackMetadata';
+import { CanvasPicker } from './CanvasPicker';
 import { isMissingArtist } from '@/utils/artist';
 
 /** Menu de ações de uma faixa: favoritos, fila, catálogo e partilha. */
@@ -32,6 +33,7 @@ export function TrackActionsModal({ track, onClose, onRemoveFromPlaylist, positi
   const [fav, setFav] = useState(false);
   const [showLists, setShowLists] = useState(false);
   const [editingArtist, setEditingArtist] = useState(false);
+  const [editingCanvas, setEditingCanvas] = useState(false);
   const [artistError, setArtistError] = useState<string | null>(null);
   const [confirmAction, setConfirmAction] = useState<'removeDownload' | 'cancelDownload' | 'removeFromPlaylist' | null>(null);
   const [downloadState, setDownloadState] = useState<TrackDownloadState['status']>('none');
@@ -169,7 +171,7 @@ export function TrackActionsModal({ track, onClose, onRemoveFromPlaylist, positi
   return (
     <>
       <ContextMenu
-        visible={!showLists && !editingArtist}
+        visible={!showLists && !editingArtist && !editingCanvas}
         onClose={onClose}
         position={position}
       >
@@ -235,6 +237,7 @@ export function TrackActionsModal({ track, onClose, onRemoveFromPlaylist, positi
             ) : null}
             <SheetDivider />
             <View>
+              <SheetRow icon="videocam-outline" label={t('canvas.correct')} onPress={() => setEditingCanvas(true)} />
               <SheetRow icon="create-outline" label={t('actions.editArtist')} onPress={() => { setArtistError(null); setEditingArtist(true); }} />
               {artistName ? <SheetRow icon="person-outline" label={t('actions.goToArtist')} onPress={() => { openArtist(); onClose(); }} /> : null}
               {track.source === 'youtube' && track.album ? (
@@ -249,6 +252,7 @@ export function TrackActionsModal({ track, onClose, onRemoveFromPlaylist, positi
             </View>
         </ScrollView>
       </ContextMenu>
+      {editingCanvas ? <CanvasPicker track={track} onClose={() => { setEditingCanvas(false); onClose(); }} /> : null}
       {editingArtist ? <TextPromptModal visible title={t('actions.editArtist')} initialValue={isMissingArtist(track.artist) ? '' : track.artist}
         placeholder={t('actions.artistName')} confirmLabel={t('common.save')} error={artistError} maxLength={200}
         onClose={() => { setEditingArtist(false); setArtistError(null); }} onSubmit={(value) => {

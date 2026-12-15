@@ -1,7 +1,7 @@
 # Sincronização automática com um projeto pessoal Supabase
 
 Esta opção sincroniza favoritos, playlists (incluindo ordem e pins), idioma e
-preferência de histórico. Não envia áudio, downloads, histórico de músicas
+preferência de histórico, estatísticas de audição e vídeos canvas escolhidos. Não envia áudio, downloads, histórico de músicas
 ou estado de reprodução. Não usa conta Google nem o servidor de áudio do Lify.
 
 ## 1. Criar e configurar o projeto
@@ -19,6 +19,8 @@ ou estado de reprodução. Não usa conta Google nem o servidor de áudio do Lif
 
 Não coloque a senha da base de dados, tokens administrativos ou a senha do painel
 Supabase nos campos do Lify. Os campos de ligação recebem apenas URL e chave pública.
+
+Para projetos já configurados, volte a executar o SQL atualizado para permitir a sincronização das estatísticas. Atualize o Lify em todos os dispositivos.
 
 ## 2. Ligar o primeiro dispositivo
 
@@ -60,6 +62,8 @@ vez de importar uma segunda cópia de um backup antigo.
 - Favoritos de músicas diferentes são independentes. Se dois dispositivos editarem
   a **mesma playlist** ou o mesmo favorito offline, prevalece o último envio aceite
   para esse documento. Não há fusão da ordem de uma playlist linha a linha.
+- As capas de playlists são partilhadas entre dispositivos. Imagens escolhidas no Lify
+  devem ter até 600 KB; capas antigas maiores precisam de ser escolhidas novamente.
 - Apps fechadas ou suspensas pelo sistema não mantêm uma ligação Realtime ativa.
   Aguarde a fila chegar a zero antes de fechar se precisar da alteração imediatamente
   disponível no outro dispositivo.

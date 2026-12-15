@@ -96,6 +96,30 @@ test('remote edits preserve pending local changes and deleting a playlist sends 
   } finally { raw.close(); }
 });
 
+test('cloud updates and replacement share playlist covers', async () => {
+  const { db, raw } = await database();
+  try {
+    await initializeReplica(db, 'owner', []);
+    await db.runAsync("INSERT INTO playlists(name,created_at,updated_at,cover_url) VALUES('Local',1,1,'file:///cover.jpg')");
+    const changes = await readOutbox(db);
+    await acknowledgeOutbox(db, changes);
+    const row = remote(changes)[0];
+    const payload = { ...(row.payload as object), name: 'Cloud edit', cover_url: 'https://example.com/cover.jpg' };
+    await applyRemoteRows(db, [{ ...row, payload }]);
+    assert.deepEqual({ ...(await db.getFirstAsync<{ name: string; cover_url: string }>('SELECT name,cover_url FROM playlists'))! },
+      { name: 'Cloud edit', cover_url: 'https://example.com/cover.jpg' });
+    assert.equal((await readOutbox(db)).length, 0);
+
+    await replaceLocalReplicaFromCloud(db, [{ ...row, payload }]);
+    assert.equal((await db.getFirstAsync<{ cover_url: string }>('SELECT cover_url FROM playlists'))?.cover_url, 'https://example.com/cover.jpg');
+    assert.equal((await readOutbox(db)).length, 0);
+    await db.runAsync("UPDATE playlists SET cover_url='data:image/png;base64,abc'");
+    await acknowledgeOutbox(db, await readOutbox(db));
+    await applyRemoteRows(db, [{ ...row, payload: { ...payload, cover_url: null }, version: 2 }]);
+    assert.equal((await db.getFirstAsync<{ cover_url: string }>('SELECT cover_url FROM playlists'))?.cover_url, null);
+  } finally { raw.close(); }
+});
+
 test('first pairing merges new local documents and changing users does not reuse old pending operations', async () => {
   const { db, raw } = await database();
   try {
@@ -225,4 +249,46 @@ test('switching from Drive initializes Supabase from the current library, includ
     assert.equal((await db.getFirstAsync<{ added_at: number }>("SELECT added_at FROM favorites WHERE track_id='yt:one'"))!.added_at, 123);
     assert.equal((await db.getAllAsync('SELECT * FROM favorites')).length, 1);
   } finally { raw.close(); }
+});
+
+test('listening contributions merge across devices without duplication', async () => {
+  const a = await database(), b = await database();
+  try {
+    for (const d of [a, b]) {
+      await initializeReplica(d.db, 'owner', []);
+      await addTrack(d.db);
+    }
+    await a.db.runAsync("INSERT INTO listening_events(track_id,occurred_at,seconds,plays) VALUES('yt:one',60000,20,1)");
+    await b.db.runAsync("INSERT INTO listening_events(track_id,occurred_at,seconds,plays) VALUES('yt:one',60000,30,1)");
+    const ac = await readOutbox(a.db), bc = await readOutbox(b.db);
+    await applyRemoteRows(a.db, remote(bc));
+    await applyRemoteRows(b.db, remote(ac));
+    await applyRemoteRows(b.db, remote(ac, 10));
+    for (const d of [a, b]) {
+      const row = await d.db.getFirstAsync<{ seconds: number; plays: number }>('SELECT seconds,plays FROM listening_events');
+      assert.equal(row?.seconds, 50);
+      assert.equal(row?.plays, 2);
+      assert.equal((await readOutbox(d.db)).length, 1);
+    }
+    await a.db.runAsync("UPDATE listening_events SET seconds=seconds+5 WHERE track_id='yt:one'");
+    await applyRemoteRows(b.db, remote(await readOutbox(a.db), 20));
+    assert.equal((await b.db.getFirstAsync<{ seconds: number }>('SELECT seconds FROM listening_events'))?.seconds, 55);
+  } finally { a.raw.close(); b.raw.close(); }
+});
+
+test('canvas selection and image covers synchronize and can be corrected', async () => {
+  const a = await database(), b = await database();
+  try {
+    for (const d of [a, b]) await initializeReplica(d.db, 'owner', []);
+    await a.db.runAsync("INSERT INTO track_canvas VALUES('yt:one','abcdefghijk')");
+    await a.db.runAsync("INSERT INTO playlists(name,created_at,updated_at,cover_url) VALUES('Cover',1,1,'data:image/png;base64,YWJj')");
+    await applyRemoteRows(b.db, remote(await readOutbox(a.db)));
+    assert.equal((await b.db.getFirstAsync<{video_id:string}>('SELECT video_id FROM track_canvas'))?.video_id, 'abcdefghijk');
+    assert.equal((await b.db.getFirstAsync<{cover_url:string}>('SELECT cover_url FROM playlists'))?.cover_url, 'data:image/png;base64,YWJj');
+    assert.equal((await readOutbox(b.db)).length, 0);
+    await b.db.runAsync("UPDATE track_canvas SET video_id='zyxwvutsrqp' WHERE track_id='yt:one'");
+    await acknowledgeOutbox(a.db, await readOutbox(a.db));
+    await applyRemoteRows(a.db, remote(await readOutbox(b.db), 10));
+    assert.equal((await a.db.getFirstAsync<{video_id:string}>('SELECT video_id FROM track_canvas'))?.video_id, 'zyxwvutsrqp');
+  } finally { a.raw.close(); b.raw.close(); }
 });

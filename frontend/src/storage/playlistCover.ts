@@ -1,4 +1,4 @@
-import { Directory, File, Paths } from 'expo-file-system';
+import { File } from 'expo-file-system';
 import * as DocumentPicker from 'expo-document-picker';
 import { t } from '@/i18n';
 
@@ -11,10 +11,9 @@ export async function pickPlaylistCover(): Promise<string | null> {
   if (result.canceled) return null;
   const asset = result.assets[0];
   if (!asset) throw new Error(t('playlist.coverPickFailed'));
-  const extension = asset.name?.match(/\.([a-z0-9]+)$/i)?.[1]?.toLowerCase() ?? 'jpg';
-  const directory = new Directory(Paths.document, 'playlist-covers');
-  directory.create({ intermediates: true, idempotent: true });
-  const savedFile = new File(directory, `playlist-${Date.now()}.${extension}`);
-  await new File(asset.uri).copy(savedFile);
-  return savedFile.uri;
+  const file = new File(asset.uri);
+  if (file.size > 600 * 1024) throw new Error(t('playlist.coverTooLarge'));
+  const mime = asset.mimeType ?? 'image/jpeg';
+  if (!/^image\/(jpeg|png|webp|gif)$/.test(mime)) throw new Error(t('playlist.coverPickFailed'));
+  return `data:${mime};base64,${await file.base64()}`;
 }

@@ -7,6 +7,13 @@
  * Plural: use duas chaves, `<chave>_one` e `<chave>_other`, e passe `{ count }` ao t().
  */
 export const pt = {
+  'canvas.searchError': 'Não foi possível pesquisar vídeos. Verifica a ligação e o servidor configurado',
+  'canvas.musicFallback': 'Resultados do YouTube Music: pesquisa normal indisponível.',
+  'canvas.correct': 'Corrigir vídeo do canvas',
+  'canvas.placeholder': 'Pesquisar no YouTube ou colar URL',
+  'canvas.search': 'Pesquisar ou usar URL',
+  'canvas.saved': 'Vídeo guardado',
+  'canvas.empty': 'Nenhum vídeo encontrado',
   'supabase.networkTitle': "É necessária uma ligação à Internet",
   'supabase.networkMessage': "A sincronização Supabase está ativa. O Lify precisa de rede para se ligar ao servidor de backup. Não é possível usar a app com sincronização sem rede. Pode tentar novamente ou continuar sem sync com os últimos dados locais guardados.",
   'supabase.continueLocal': "Continuar com o backup local",
@@ -337,7 +344,7 @@ export const pt = {
   'playlist.createPrompt': 'Dê um nome à sua playlist',
   'playlist.createHint': 'Adicione uma imagem e escolha um nome para começar.',
   'playlist.createHintWeb': 'Adicione uma imagem e dê um nome à playlist para começar.',
-  'playlist.coverTooLarge': 'Escolha uma imagem menor que 10 MB.',
+  'playlist.coverTooLarge': 'Escolha uma imagem menor que 600 KB.',
   'playlist.addCover': 'Adicionar imagem da playlist',
   'playlist.changeCover': 'Alterar imagem da playlist',
   'playlist.coverPickFailed': 'Não foi possível selecionar a imagem.',

@@ -39,7 +39,7 @@ export async function initializeReplicaFromLocal(db: SyncDb, owner: string, clou
     const keys = new Set(local.map((row) => row.kind + '\n' + row.entity_key));
     for (const row of local) await db.runAsync('INSERT INTO realtime_outbox VALUES(?,?,?,lower(hex(randomblob(16))))', row.kind, row.entity_key, row.payload);
     for (const row of cloud) {
-      if (!keys.has(row.kind + '\n' + row.entity_key)) await db.runAsync('INSERT INTO realtime_outbox VALUES(?,?,NULL,lower(hex(randomblob(16))))', row.kind, row.entity_key);
+      if (row.kind !== 'listening' && !keys.has(row.kind + '\n' + row.entity_key)) await db.runAsync('INSERT INTO realtime_outbox VALUES(?,?,NULL,lower(hex(randomblob(16))))', row.kind, row.entity_key);
     }
     await db.runAsync('UPDATE realtime_control SET enabled=1,applying=0,owner=?,cursor=0 WHERE id=1', owner);
   });
@@ -77,7 +77,7 @@ function num(value: unknown): number {
   return value;
 }
 function image(value: unknown): string | null {
-  return typeof value === 'string' && /^https?:\/\//.test(value) ? text(value) : null;
+  return typeof value === 'string' && (/^https?:\/\//.test(value) || /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(value)) ? text(value, 800000) : null;
 }
 function trackSql(value: unknown, condition: string): string {
   const t = object(value);
@@ -97,10 +97,29 @@ export async function applyRemoteRows(db: SyncDb, rows: RemoteRow[], ownSavepoin
   let cursor = 0;
   for (const row of rows) {
     const kind = text(row.kind, 32), key = text(row.entity_key, 512);
-    if (!['playlist', 'favorite', 'preference'].includes(kind)) throw new Error('Tipo de documento Supabase desconhecido.');
+    if (!['playlist', 'favorite', 'preference', 'listening', 'canvas'].includes(kind)) throw new Error('Tipo de documento Supabase desconhecido.');
     cursor = Math.max(cursor, num(Number(row.version)));
     const condition = `NOT EXISTS(SELECT 1 FROM realtime_outbox WHERE kind=${literal(kind)} AND entity_key=${literal(key)})`;
-    if (kind === 'favorite') {
+    if (kind === 'canvas') {
+      if (row.payload === null) sql += `DELETE FROM track_canvas WHERE track_id=${literal(key)} AND ${condition};`;
+      else {
+        const videoId = text(object(row.payload).video_id, 11);
+        if (!/^[\w-]{11}$/.test(videoId)) throw new Error('Vídeo inválido.');
+        sql += `INSERT INTO track_canvas(track_id,video_id) SELECT ${literal(key)},${literal(videoId)} WHERE ${condition} ON CONFLICT(track_id) DO UPDATE SET video_id=excluded.video_id;`;
+      }
+    } else if (kind === 'listening') {
+      if (!/^[a-f0-9]{32}$/.test(key) || row.payload === null) throw new Error('Estatística inválida.');
+      const p = object(row.payload), t = object(p.track);
+      const trackId = text(t.id, 512), at = num(p.occurred_at), plays = num(p.plays);
+      const seconds = p.seconds;
+      if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0 || plays < 0 || at < 0) throw new Error('Estatística inválida.');
+      sql += trackSql(t, condition);
+      const oldSeconds = `COALESCE((SELECT seconds FROM listening_contributions WHERE sync_id=${literal(key)}),0)`;
+      const oldPlays = `COALESCE((SELECT plays FROM listening_contributions WHERE sync_id=${literal(key)}),0)`;
+      sql += `SELECT CASE WHEN EXISTS(SELECT 1 FROM listening_contributions WHERE sync_id=${literal(key)} AND (track_id<>${literal(trackId)} OR occurred_at<>${at})) THEN abs(-9223372036854775808) END;`;
+      sql += `INSERT INTO listening_events(track_id,occurred_at,seconds,plays) SELECT ${literal(trackId)},${at},${seconds}-${oldSeconds},${plays}-${oldPlays} WHERE ${condition} ON CONFLICT(track_id,occurred_at) DO UPDATE SET seconds=seconds+excluded.seconds,plays=plays+excluded.plays;`;
+      sql += `INSERT INTO listening_contributions(sync_id,track_id,occurred_at,seconds,plays,local) SELECT ${literal(key)},${literal(trackId)},${at},${seconds},${plays},0 WHERE ${condition} ON CONFLICT(sync_id) DO UPDATE SET seconds=excluded.seconds,plays=excluded.plays;`;
+    } else if (kind === 'favorite') {
       if (row.payload === null) sql += `DELETE FROM favorites WHERE track_id=${literal(key)} AND ${condition};`;
       else {
         const p = object(row.payload);
@@ -115,7 +134,7 @@ export async function applyRemoteRows(db: SyncDb, rows: RemoteRow[], ownSavepoin
         const p = object(row.payload);
         if (!Array.isArray(p.tracks) || p.tracks.length > 10000) throw new Error('Faixas inválidas.');
         const values: SqlValue[] = [text(p.name), p.description == null ? null : text(p.description), num(p.created_at), num(p.updated_at), image(p.cover_url), p.pinned === 1 ? 1 : 0, key];
-        sql += `INSERT INTO playlists(name,description,created_at,updated_at,cover_url,pinned,sync_id) SELECT ${values.map(literal)} WHERE ${condition} ON CONFLICT(sync_id) DO UPDATE SET name=excluded.name,description=excluded.description,created_at=excluded.created_at,updated_at=excluded.updated_at,cover_url=excluded.cover_url,pinned=excluded.pinned;`;
+        sql += `INSERT INTO playlists(name,description,created_at,updated_at,cover_url,pinned,sync_id) SELECT ${values.map(literal)} WHERE ${condition} ON CONFLICT(sync_id) DO UPDATE SET name=excluded.name,description=excluded.description,created_at=excluded.created_at,updated_at=excluded.updated_at,cover_url=CASE WHEN ${p.cover_shared === 1 ? 1 : 0}=0 AND playlists.cover_url IS NOT NULL AND playlists.cover_url NOT LIKE 'http://%' AND playlists.cover_url NOT LIKE 'https://%' THEN playlists.cover_url ELSE excluded.cover_url END,pinned=excluded.pinned;`;
         const playlistId = `(SELECT id FROM playlists WHERE sync_id=${literal(key)})`;
         sql += `DELETE FROM playlist_tracks WHERE playlist_id=${playlistId} AND ${condition};`;
         const seen = new Set<string>();

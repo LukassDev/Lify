@@ -1,3 +1,4 @@
+import { searchLyricsFind } from '@/services/lyricsFind';
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -71,8 +72,9 @@ export function LyricsModal({ track, duration, coverColor, onClose }: { track: T
     searchController.current = controller;
     setSearching(true); setSearchError(false); setSearched(false); setCandidates([]);
     try {
-      const results = await searchLyricsCandidates(query, controller.signal);
-      if (!controller.signal.aborted) { setCandidates(results); setSearched(true); }
+      const results = await Promise.allSettled([searchLyricsCandidates(query, controller.signal), searchLyricsFind(query, controller.signal)]);
+      if (results.every((result) => result.status === 'rejected')) throw new Error('Lyrics search failed');
+      if (!controller.signal.aborted) { setCandidates(results.flatMap((result) => result.status === 'fulfilled' ? result.value : [])); setSearched(true); }
     } catch {
       if (!controller.signal.aborted) setSearchError(true);
     } finally {
@@ -92,13 +94,13 @@ export function LyricsModal({ track, duration, coverColor, onClose }: { track: T
           {searched && candidates.length === 0 ? <Text style={s.muted}>{t('player.lyrics.unavailable')}</Text> : null}
           <ScrollView style={s.scroll}>
             {candidates.map((candidate) => (
-              <Pressable key={candidate.id} accessibilityRole="button" style={s.candidate} onPress={() => {
+              <Pressable key={`${candidate.lyrics.source}:${candidate.id}`} accessibilityRole="button" style={s.candidate} onPress={() => {
                 void getDb().then((db) => saveManualLyrics(db, track, candidate.lyrics))
                   .then(() => { setState({ status: 'ready', lyrics: candidate.lyrics }); setCorrecting(false); notifyLyricsChanged(track.id); })
                   .catch(() => setSearchError(true));
               }}>
                 <Text style={s.candidateTitle}>{candidate.title}</Text>
-                <Text style={s.muted}>{candidate.artist} · {t(candidate.lyrics.kind === 'synced' ? 'player.lyrics.synced' : 'player.lyrics.plain')}</Text>
+                <Text style={s.muted}>{candidate.artist} · {candidate.lyrics.source === 'lyricfind' ? 'LyricFind' : 'LRCLIB'} · {t(candidate.lyrics.kind === 'synced' ? 'player.lyrics.synced' : 'player.lyrics.plain')}</Text>
               </Pressable>
             ))}
           </ScrollView>

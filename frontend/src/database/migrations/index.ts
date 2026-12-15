@@ -4,7 +4,9 @@
  */
 import { SHARED_REVISION_SQL } from './sharedRevision';
 import { MEANINGFUL_REVISION_SQL } from './meaningfulRevision';
-import { REALTIME_SYNC_SQL } from './realtimeSync';
+import { REALTIME_SYNC_SQL, playlistQuery, put } from './realtimeSync';
+import { CANVAS_SYNC_SQL } from './canvasSync';
+import { LISTENING_SYNC_SQL } from './listeningSync';
 
 export interface Migration {
   version: number;
@@ -218,6 +220,27 @@ export const migrations: Migration[] = [
     name: 'reset-listening-statistics',
     sql: `DELETE FROM listening_events;`,
   },
+  { version: 18, name: 'sync-listening-statistics', sql: LISTENING_SYNC_SQL },
+  { version: 19, name: 'share-playlist-covers', sql: `
+    DROP TRIGGER realtime_playlist_insert;
+    DROP TRIGGER realtime_playlist_update;
+    DROP TRIGGER realtime_membership_insert;
+    DROP TRIGGER realtime_membership_update;
+    DROP TRIGGER realtime_membership_delete;
+    DROP TRIGGER realtime_track_update;
+    CREATE TRIGGER realtime_playlist_insert AFTER INSERT ON playlists BEGIN
+      UPDATE playlists SET sync_id=coalesce(NEW.sync_id,lower(hex(randomblob(16)))) WHERE id=NEW.id;
+      ${put(playlistQuery + ' WHERE p.id=NEW.id')}
+    END;
+    CREATE TRIGGER realtime_playlist_update AFTER UPDATE ON playlists WHEN NEW.sync_id IS NOT NULL BEGIN ${put(playlistQuery + ' WHERE p.id=NEW.id')} END;
+    ${['INSERT','UPDATE','DELETE'].map((event) => `CREATE TRIGGER realtime_membership_${event.toLowerCase()} AFTER ${event} ON playlist_tracks BEGIN ${put(playlistQuery + ` WHERE p.id=${event === 'DELETE' ? 'OLD' : 'NEW'}.playlist_id`)} END;`).join('')}
+    CREATE TRIGGER realtime_track_update AFTER UPDATE ON tracks BEGIN
+      ${put("SELECT 'favorite',f.track_id,json_object('track',json_object('id',t.id,'source',t.source,'source_id',CASE WHEN t.source='local' THEN 'local-unavailable:'||t.id ELSE t.source_id END,'title',t.title,'artist',t.artist,'album',t.album,'duration_sec',t.duration_sec,'artwork_url',CASE WHEN t.artwork_url LIKE 'http://%' OR t.artwork_url LIKE 'https://%' THEN t.artwork_url ELSE '' END,'genre',t.genre),'added_at',f.added_at) FROM favorites f JOIN tracks t ON t.id=f.track_id WHERE f.track_id=NEW.id")}
+      ${put(playlistQuery + ' WHERE EXISTS(SELECT 1 FROM playlist_tracks pt WHERE pt.playlist_id=p.id AND pt.track_id=NEW.id)')}
+    END;
+    ${put(playlistQuery)}
+  ` },
+  { version: 20, name: 'sync-canvas-videos', sql: CANVAS_SYNC_SQL },
 ];
 
 export const LATEST_VERSION = migrations[migrations.length - 1].version;

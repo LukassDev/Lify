@@ -5,6 +5,7 @@ const TABLES: { name: string; cols: string[] }[] = [
   { name: 'tracks', cols: ['id', 'source', 'source_id', 'title', 'artist', 'album', 'duration_sec', 'artwork_url', 'genre'] },
   { name: 'recording_identities', cols: ['track_id', 'provider', 'recording_id', 'title', 'artist', 'duration_sec'] },
   { name: 'track_lyrics', cols: ['track_id', 'lyrics'] },
+  { name: 'track_canvas', cols: ['track_id', 'video_id'] },
   { name: 'downloads', cols: ['track_id', 'local_path', 'downloaded_at'] },
   { name: 'playlists', cols: ['id', 'name', 'description', 'created_at', 'updated_at', 'cover_url', 'pinned', 'sync_id'] },
   { name: 'playlist_tracks', cols: ['id', 'playlist_id', 'track_id', 'position', 'added_at'] },

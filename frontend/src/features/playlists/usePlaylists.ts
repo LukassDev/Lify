@@ -53,6 +53,10 @@ export function usePlaylistDetail(id: number) {
     await playlistsRepo.setPlaylistDescription(await getDb(), id, description);
     await state.reload();
   }, [id, state.reload]);
+  const setCover = useCallback(async (coverUrl: string) => {
+    await playlistsRepo.setPlaylistCover(await getDb(), id, coverUrl);
+    await state.reload();
+  }, [id, state.reload]);
   const remove = useCallback(async () => {
     await playlistsRepo.deletePlaylist(await getDb(), id);
     removePlaylistSnapshot(id);
@@ -72,5 +76,5 @@ export function usePlaylistDetail(id: number) {
     await state.reload();
   }, [id, state.reload]);
 
-  return { ...state, rename, setDescription, remove, setPinned, removeTrack, move };
+  return { ...state, rename, setDescription, setCover, remove, setPinned, removeTrack, move };
 }

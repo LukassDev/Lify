@@ -6,10 +6,13 @@ import { getDb, settingsRepo } from '@/database';
 import { getDeviceState, setDeviceState } from '@/database/device';
 import { setLanguage } from '@/i18n';
 import { notifyLibraryRestored } from '@/utils/libraryEvents';
+import { notifyCanvas } from '@/services/canvasSelection';
+import { notifyListeningStatsChanged } from '@/services/audio/listeningStats';
 import { bumpFavoritesVersion } from '@/features/favorites/favoriteFeedback';
 import { disconnectDrive, loadDrivePreferences, useDriveStore } from '@/storage/drive/sync';
 import { validateSupabaseConfig } from './config';
 import { withProviderActivation } from '../providerActivation';
+import { promoteLegacyCovers } from './legacyCovers';
 import { repairDuplicatePlaylists } from './playlistIdentity';
 import { supabaseSessionStorage } from './sessionStorage';
 import { acknowledgeOutbox, applyRemoteRows, initializeReplica, initializeReplicaFromLocal, readOutbox, type RemoteRow } from './repository';
@@ -74,6 +77,8 @@ function makeClient(config: Config): SupabaseClient {
 }
 
 export async function loadSupabaseSync(): Promise<void> {
+  // Lifecycle observers can run while initialization is still in progress.
+  if (boot) return boot;
   if (useSupabaseSync.getState().loaded) return;
   if (!boot) boot = (async () => {
     const config = await getDeviceState<Config>('supabaseSync', defaults);
@@ -169,17 +174,21 @@ async function activateSupabaseSync(enabled: boolean): Promise<void> {
 
 async function start(userId: string): Promise<void> {
   stop();
-  activeUser = userId;
+  const startGeneration = generation;
   retryAt = 0;
   needsPull = true;
   const owner = useSupabaseSync.getState().url + '|' + userId;
   const control = await (await getDb()).getFirstAsync<{ owner: string | null }>('SELECT owner FROM realtime_control WHERE id=1');
+  if (startGeneration !== generation) return;
   if (control?.owner !== owner) {
     await persist({ enabled: false });
     throw new Error('A biblioteca está associada a outra conta/projeto. Ative a sincronização para confirmar a nova associação.');
   }
   useSupabaseSync.setState({ status: 'connecting', error: null });
+  await promoteLegacyCovers(await getDb());
   await repairDuplicatePlaylists(await getDb());
+  if (startGeneration !== generation || !useSupabaseSync.getState().enabled) return;
+  activeUser = userId;
   const channelGeneration = generation;
   channel = client!.channel('lify-library-' + userId).on('postgres_changes', {
     event: '*', schema: 'public', table: 'lify_sync_records', filter: 'user_id=eq.' + userId,
@@ -196,17 +205,24 @@ async function start(userId: string): Promise<void> {
 }
 
 export async function resumeSupabaseSync(active: boolean): Promise<void> {
-  await loadSupabaseSync();
-  if (Platform.OS !== 'web') {
-    if (active) client?.auth.startAutoRefresh(); else client?.auth.stopAutoRefresh();
-  }
-  if (active) {
-    retryAt = 0; needsPull = true;
-    if (!activeUser && client && useSupabaseSync.getState().enabled) {
-      const { data } = await client.auth.getSession();
-      if (data.session) await start(data.session.user.id);
+  try {
+    await loadSupabaseSync();
+    if (Platform.OS !== 'web') {
+      if (active) client?.auth.startAutoRefresh(); else client?.auth.stopAutoRefresh();
     }
-    await cycle();
+    if (active) {
+      retryAt = 0; needsPull = true;
+      if (!activeUser && client && useSupabaseSync.getState().enabled) {
+        const { data, error } = await client.auth.getSession();
+        if (error) throw error;
+        if (data.session && useSupabaseSync.getState().enabled) await start(data.session.user.id);
+      }
+      await cycle();
+    }
+  } catch (error) {
+    // Lifecycle callbacks have no caller to display errors: keep them in settings.
+    stop();
+    useSupabaseSync.setState({ status: 'waiting', error: error instanceof Error ? error.message : String(error) });
   }
 }
 
@@ -239,13 +255,14 @@ async function cycle(): Promise<void> {
       const cursor = Number((await db.getFirstAsync<{ cursor: number }>('SELECT cursor FROM realtime_control WHERE id=1'))?.cursor ?? 0);
       const page = await fetchPage(userId, cursor);
       if (!alive()) return;
-      if (page.length) { await applyRemoteRows(db, page); updated = true; }
+      if (page.length) { await applyRemoteRows(db, page); page.filter((row) => row.kind === 'canvas').forEach((row) => notifyCanvas(row.entity_key)); updated = true; }
       if (page.length < 200) break;
     }
     if (updated) {
       setLanguage((await settingsRepo.loadSettings(db)).language);
       bumpFavoritesVersion();
       notifyLibraryRestored();
+      notifyListeningStatsChanged();
     }
     lastPull = Date.now();
     if (alive()) useSupabaseSync.setState({ status: realtimeConnected ? 'live' : 'connecting', error: null, lastSyncAt: Date.now(), pending: Number((await db.getFirstAsync<{ n: number }>('SELECT count(*) n FROM realtime_outbox'))?.n ?? 0) });

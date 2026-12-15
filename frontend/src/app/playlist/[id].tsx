@@ -15,6 +15,7 @@ import type { Track } from '@/types';
 import { gradientFor } from '@/utils/color';
 import { formatTotalDuration } from '@/utils/track';
 import { importLocalAudioToPlaylist } from '@/storage/localAudio';
+import { pickPlaylistCover } from '@/storage/playlistCover';
 import {
   getDownloadedTrackIds, isDownloadCancelled, startTrackDownload, type DownloadProgress,
   type TrackDownloadTask,
@@ -49,7 +50,7 @@ function PlaylistScreen({ playlistId }: { playlistId: number }) {
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const coverSize = Math.min(256, Math.max(180, width - 112));
-  const { data, loading, reload, rename, setDescription, remove, setPinned, removeTrack, move } = usePlaylistDetail(playlistId);
+  const { data, loading, reload, rename, setDescription, setCover, remove, setPinned, removeTrack, move } = usePlaylistDetail(playlistId);
   const { playlist, tracks, tracksLoaded } = data;
   const current = usePlayerStore(selectCurrentTrack);
   const playbackContext = usePlayerStore((state) => state.context);
@@ -161,6 +162,7 @@ function PlaylistScreen({ playlistId }: { playlistId: number }) {
 
   const items: SheetItem[] = [
     { icon: 'create-outline', label: t('common.rename'), onPress: () => { setRenameError(null); setRenaming(true); } },
+    { icon: 'image-outline', label: t('playlist.changeCover'), onPress: () => void changeCover() },
     { icon: 'text-outline', label: t('playlist.editSubtitle'), onPress: () => { setSubtitleError(null); setEditingSubtitle(true); } },
     ...(playlist ? [{
       icon: 'share-outline' as const,
@@ -205,6 +207,15 @@ function PlaylistScreen({ playlistId }: { playlistId: number }) {
     { icon: 'folder-open-outline', label: t('playlist.importLocalAudio'), onPress: () => void importLocalAudio() },
     { icon: 'trash-outline', label: t('common.delete'), danger: true, onPress: confirmDelete },
   ];
+
+  async function changeCover() {
+    try {
+      const uri = await pickPlaylistCover();
+      if (uri) await setCover(uri);
+    } catch (error) {
+      showNotice(t('common.error'), error instanceof Error ? error.message : t('common.error'));
+    }
+  }
 
   async function importLocalAudio() {
     if (importingLocalAudio) return;
@@ -363,6 +374,9 @@ function PlaylistScreen({ playlistId }: { playlistId: number }) {
           </Pressable>
           <Pressable accessibilityRole="button" onPress={() => { setRenameError(null); setRenaming(true); }} style={s.quickAction}>
             <Icon name="pencil-outline" size={16} /><Text style={s.quickActionText}>{t('common.rename')}</Text>
+          </Pressable>
+          <Pressable accessibilityRole="button" onPress={() => void changeCover()} style={s.quickAction}>
+            <Icon name="image-outline" size={16} /><Text style={s.quickActionText}>{t('playlist.changeCover')}</Text>
           </Pressable>
           <Pressable accessibilityRole="button" onPress={() => { setSubtitleError(null); setEditingSubtitle(true); }} style={s.quickAction}>
             <Icon name="text-outline" size={16} /><Text style={s.quickActionText}>{t('playlist.editSubtitle')}</Text>

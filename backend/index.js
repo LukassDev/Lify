@@ -478,7 +478,8 @@ function createApp({
 
   app.get('/lyrics/lyricfind', async (req, res) => {
     const { title, artist } = req.query;
-    if (typeof title !== 'string' || typeof artist !== 'string' || !title.trim() || !artist.trim()
+    const searchAll = req.query.search === '1';
+    if (typeof title !== 'string' || typeof artist !== 'string' || !title.trim() || (!searchAll && !artist.trim())
       || title.length > 200 || artist.length > 200) {
       res.status(400).json({ error: 'invalid_lyrics_query' });
       return;
@@ -488,7 +489,7 @@ function createApp({
     const cancel = () => { if (!res.writableEnded) controller.abort(); };
     res.once('close', cancel);
     try {
-      const result = await lyricsFind(title, artist, controller.signal);
+      const result = await lyricsFind(title, artist, controller.signal, searchAll);
       if (!controller.signal.aborted) res.json(result);
       else if (!res.destroyed) res.status(504).json({ error: 'lyrics_timeout' });
     } catch {

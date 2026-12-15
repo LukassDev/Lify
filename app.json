@@ -1,3 +1,12 @@
 {
-  "expo": {}
+  "expo": {
+    "extra": {
+      "eas": {
+        "projectId": "917461f9-2347-4c7d-9342-83866014458b"
+      }
+    },
+    "android": {
+      "package": "com.likas.lifyworkspace"
+    }
+  }
 }

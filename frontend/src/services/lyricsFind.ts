@@ -20,3 +20,15 @@ export async function fetchLyricsFind(query: LyricsQuery, signal: AbortSignal): 
   }
   return null;
 }
+
+export async function searchLyricsFind(query: string, signal: AbortSignal): Promise<import('./lyrics').LyricsCandidate[]> {
+  const settings = await settingsRepo.loadSettings(await getDb());
+  if (!settings.customStreamServerUrl.trim()) return [];
+  const params = new URLSearchParams({ title: query, artist: '', search: '1' });
+  const response = await fetch(`${getStreamServerUrl(settings)}/lyrics/lyricfind?${params}`, { signal });
+  if (!response.ok) throw new Error(`LyricFind HTTP ${response.status}`);
+  const data = await response.json();
+  if (!Array.isArray(data.tracks)) return [];
+  return data.tracks.flatMap((track: any, index: number) => typeof track.title === 'string' && typeof track.artist === 'string' && typeof track.lyrics === 'string' && track.lyrics.trim()
+    ? [{ id: -(index + 1), title: track.title, artist: track.artist, duration: 0, lyrics: { kind: 'plain' as const, text: track.lyrics.trim(), source: 'lyricfind' as const } }] : []);
+}

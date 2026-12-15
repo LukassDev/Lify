@@ -63,3 +63,17 @@ test('instrumentals and unrelated search results never fetch a lyrics page', asy
   assert.deepEqual(await lookup('Song', 'Band', new AbortController().signal), { tracks: [] });
   assert.equal(calls.length, 2);
 });
+
+test('manual search returns distinct LyricFind matches with their metadata', async () => {
+  const tracks = [
+    { title: 'First', artist: { name: 'Band A' }, slug: 'first', lyrics: 'First lyrics' },
+    { title: 'Second', artist: { name: 'Band B' }, slug: 'second', lyrics: 'Second lyrics' },
+  ];
+  const lookup = createLyricsFind(async (url) => {
+    if (String(url).includes('/api/')) return Response.json({ tracks });
+    const track = tracks.find((item) => String(url).endsWith(`/lyrics/${item.slug}`));
+    return track ? new Response(`<script id="__NEXT_DATA__">${JSON.stringify({ props: { pageProps: { songData: { track } } } })}</script>`) : new Response('');
+  });
+  const result = await lookup('search', '', new AbortController().signal, true);
+  assert.deepEqual(result.tracks.map((track) => track.title), ['First', 'Second']);
+});

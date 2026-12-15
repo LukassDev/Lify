@@ -5,6 +5,7 @@ import { Ionicons } from '@expo/vector-icons';
 import type { ComponentProps } from 'react';
 import { colors, font, spacing } from '@/theme/tokens';
 import { t } from '@/i18n';
+import { returnToHome } from '@/utils/homeNavigation';
 
 export type TabIconName = ComponentProps<typeof Ionicons>['name'];
 
@@ -32,10 +33,11 @@ export function NavigationItemContent({ label, icon, active, horizontal = false,
 export const BottomTabButton = forwardRef<View, TabTriggerSlotProps & {
   label: string;
   icon: TabIconName;
-}>(({ label, icon, isFocused, children: _children, ...props }, ref) => (
+}>(({ label, icon, isFocused, children: _children, onPress, ...props }, ref) => (
   <Pressable
     ref={ref}
     {...props}
+    onPress={(event) => { if (icon === 'home') returnToHome(); onPress?.(event); }}
     accessibilityRole="tab"
     accessibilityState={{ selected: isFocused }}
     style={s.tab}

@@ -1,3 +1,4 @@
+import { subscribeReturnToHome } from '@/utils/homeNavigation';
 import { useEffect, useRef, useState } from 'react';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Platform, StyleSheet, View, useWindowDimensions } from 'react-native';
@@ -12,6 +13,7 @@ export default function HomeTab() {
   const homeRef = useRef<HomeHandle>(null);
   const { search } = useLocalSearchParams<{ search?: string }>();
   const [searchOpen, setSearchOpen] = useState(false);
+  useEffect(() => subscribeReturnToHome(() => setSearchOpen(false)), []);
   useEffect(() => {
     if (search === '1') {
       setSearchOpen(true);

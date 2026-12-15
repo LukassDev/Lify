@@ -8,8 +8,8 @@ const normalize = (text) => text.normalize('NFKD').replace(/[\u0300-\u036f]/g, '
 
 function createLyricsFind(fetchPage = fetch) {
   const cache = new Map();
-  return async function lookup(title, artist, signal) {
-    const key = JSON.stringify([normalize(title), normalize(artist)]);
+  return async function lookup(title, artist, signal, searchAll = false) {
+    const key = JSON.stringify([normalize(title), normalize(artist), searchAll]);
     const cached = cache.get(key);
     if (cached?.expires > Date.now()) return cached.value;
     const get = async (url, headers = {}) => {
@@ -33,7 +33,7 @@ function createLyricsFind(fetchPage = fetch) {
     for (const item of (data.tracks ?? []).slice(0, 5)) {
       const name = item.artist?.name ?? item.artists?.[0]?.name;
       if (typeof item.title !== 'string' || typeof name !== 'string' || item.instrumental
-        || normalize(item.title) !== normalize(title) || normalize(name) !== normalize(artist)
+        || (!searchAll && (normalize(item.title) !== normalize(title) || normalize(name) !== normalize(artist)))
         || typeof item.slug !== 'string' || !/^[\p{L}\p{N}_-]+$/u.test(item.slug)) continue;
       const page = await (await get(`${DOMAIN}lyrics/${encodeURIComponent(item.slug)}`)).text();
       const json = page.match(/<script\b(?=[^>]*\bid=["']__NEXT_DATA__["'])[^>]*>([\s\S]*?)<\/script>/i)?.[1];
@@ -41,10 +41,10 @@ function createLyricsFind(fetchPage = fetch) {
       const track = JSON.parse(json).props?.pageProps?.songData?.track;
       const pageArtist = track?.artist?.name ?? track?.artists?.[0]?.name;
       if (typeof track?.title !== 'string' || typeof pageArtist !== 'string'
-        || normalize(track.title) !== normalize(title) || normalize(pageArtist) !== normalize(artist)
+        || normalize(track.title) !== normalize(item.title) || normalize(pageArtist) !== normalize(name)
         || track.instrumental || typeof track.lyrics !== 'string' || !track.lyrics.trim()) continue;
       tracks.push({ title: track.title, artist: pageArtist, lyrics: track.lyrics, instrumental: false });
-      break;
+      if (!searchAll) break;
     }
     signal.throwIfAborted();
     const value = { tracks };
