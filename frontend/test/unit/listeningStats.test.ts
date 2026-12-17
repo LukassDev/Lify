@@ -368,3 +368,19 @@ test('artist credits with and without a channel ID aggregate across days and pro
     assert.equal(ambiguous.artists.find(artist => !artist.artistId)?.seconds, 2400);
   } finally { raw.close(); }
 });
+
+test('upgrading an active Supabase library with existing listening data preserves and queues it once', async () => {
+  const raw = new DatabaseSync(':memory:');
+  const db = adapter(raw);
+  try {
+    await runMigrations(db, migrations.filter((migration) => migration.version <= 17));
+    await db.runAsync('INSERT INTO tracks (id,source,source_id,title,artist,album,duration_sec,artwork_url) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      track.id, track.source, track.sourceId, track.title, track.artist, track.album, track.durationSec, track.artworkUrl);
+    await db.runAsync('INSERT INTO listening_events(track_id,occurred_at,seconds,plays) VALUES (?, ?, ?, ?)', track.id, 60000, 25, 1);
+    await db.runAsync("UPDATE realtime_control SET enabled=1,owner='project|user' WHERE id=1");
+    await runMigrations(db);
+    assert.deepEqual({ ...raw.prepare('SELECT seconds,plays FROM listening_events').get() }, { seconds: 25, plays: 1 });
+    assert.equal(raw.prepare("SELECT count(*) n FROM realtime_outbox WHERE kind='listening'").get()?.n, 1);
+    assert.equal(raw.prepare('SELECT owner FROM realtime_control').get()?.owner, 'project|user');
+  } finally { raw.close(); }
+});

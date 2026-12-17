@@ -248,6 +248,35 @@ test('a yt-dlp failure returns 502 without taking down the server', async (t) =>
   assert.equal(healthResponse.status, 200);
 });
 
+test('Chrome cookies are passed to yt-dlp by default for streams and downloads', async (t) => {
+  const calls = [];
+  const spawnProcess = (_command, args) => {
+    calls.push(args);
+    const child = new EventEmitter();
+    child.exitCode = null;
+    child.signalCode = null;
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.kill = () => true;
+    setImmediate(() => {
+      child.exitCode = 1;
+      child.emit('close', 1);
+    });
+    return child;
+  };
+  const baseUrl = await startAppServer(t, {
+    spawnProcess, cookiesPath: null, innertubeResolver: null,
+  });
+  await fetch(`${baseUrl}/stream/abcdefghijk`);
+  await fetch(`${baseUrl}/download/abcdefghijk`);
+  assert.equal(calls.length, 2);
+  for (const args of calls) {
+    const index = args.indexOf('--cookies-from-browser');
+    assert.notEqual(index, -1);
+    assert.equal(args[index + 1], 'chrome');
+  }
+});
+
 test('stream endpoint forwards byte-range requests to the seekable audio source', async (t) => {
   const expectedUrl = 'https://r1---sn.googlevideo.com/videoplayback?signature=abc';
   let requestedUrl;

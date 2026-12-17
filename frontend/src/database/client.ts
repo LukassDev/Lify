@@ -49,16 +49,14 @@ export function getDb(): Promise<SQLite.SQLiteDatabase> {
     dbPromise = openAndMigrate().catch(async (error: unknown) => {
       dbPromise = null; // permite nova tentativa
       console.error('[db] Startup failed; checking database integrity', error);
-      // Se o arquivo está corrompido, recriar é a única forma de o app abrir.
-      // Se está saudável, o erro é de código/migration e deve ser propagado.
+      // Diagnosticar a falha sem apagar dados, mesmo se a inspeção falhar.
       try {
         const probe = await SQLite.openDatabaseAsync(DB_NAME);
         const healthy = await isHealthy(probe);
         await probe.closeAsync().catch(() => undefined);
-        if (!healthy) return resetDatabase();
+        if (!healthy) console.error('[db] Integrity check failed; leaving local data untouched');
       } catch (probeError) {
         console.warn('[db] Could not inspect the database after a startup failure', probeError);
-        return resetDatabase();
       }
       throw error;
     });

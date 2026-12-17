@@ -6,7 +6,7 @@
     "node": "22"
   },
   "scripts": {
-    "start": "node index.js",
+    "start": "node --env-file-if-exists=.env index.js",
     "dev": "node --env-file-if-exists=.env index.js",
     "test": "node --test test/*.test.js"
   },

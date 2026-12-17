@@ -1,8 +1,6 @@
 import type { Dictionary } from './pt';
 
 export const en: Dictionary = {
-  'canvas.searchError': 'Could not search videos. Check your connection and configured server',
-  'canvas.musicFallback': 'YouTube Music results: regular search is unavailable.',
   'canvas.correct': 'Correct canvas video',
   'canvas.placeholder': 'Search YouTube or paste URL',
   'canvas.search': 'Search or use URL',

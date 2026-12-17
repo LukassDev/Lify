@@ -7,8 +7,6 @@
  * Plural: use duas chaves, `<chave>_one` e `<chave>_other`, e passe `{ count }` ao t().
  */
 export const pt = {
-  'canvas.searchError': 'Não foi possível pesquisar vídeos. Verifica a ligação e o servidor configurado',
-  'canvas.musicFallback': 'Resultados do YouTube Music: pesquisa normal indisponível.',
   'canvas.correct': 'Corrigir vídeo do canvas',
   'canvas.placeholder': 'Pesquisar no YouTube ou colar URL',
   'canvas.search': 'Pesquisar ou usar URL',

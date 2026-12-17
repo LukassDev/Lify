@@ -95,6 +95,20 @@ npm run dev
 
 Por padrão, o servidor escuta na porta `4000`.
 
+Por padrão, o yt-dlp usa cookies do Chrome. Se o YouTube responder
+`Sign in to confirm you're not a bot`, inicie sessão no YouTube no Chrome e
+reinicie o servidor. Para usar outro navegador, configure, por exemplo,
+`YT_COOKIES_FROM_BROWSER=firefox` em `backend/.env`. Defina
+`YT_COOKIES_FROM_BROWSER=` para desativar a leitura do navegador (por exemplo,
+num servidor sem interface gráfica). O navegador e o perfil têm de
+estar acessíveis ao processo do servidor. Alguns navegadores podem precisar de
+ser fechados ou de acesso ao gestor de chaves para ler os cookies.
+
+Em servidores sem navegador, `YT_COOKIES` aceita o conteúdo de um ficheiro de
+cookies em formato Netscape; esta opção tem prioridade sobre o navegador.
+Cookies dão acesso à conta: mantenha-os privados e fora do Git. O YouTube pode
+exigir uma sessão renovada ou continuar a bloquear pedidos mesmo com cookies.
+
 ## Publicar no Render
 
 O arquivo `../render.yaml` contém o blueprint de deploy. Crie um Web Service a

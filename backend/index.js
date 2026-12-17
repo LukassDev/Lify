@@ -217,6 +217,7 @@ function createApp({
   itunesArtist = createItunesArtist(),
   artistBiography = createArtistBiography(),
   cookiesPath = prepareCookiesFile(process.env, logger),
+  cookiesFromBrowser = process.env.YT_COOKIES_FROM_BROWSER ?? 'chrome',
   // Opcionais (desligados por defeito, mantêm o comportamento original):
   // YT_PLAYER_CLIENTS=tv,mweb  e  YT_JS_RUNTIME=node
   playerClients = process.env.YT_PLAYER_CLIENTS || '',
@@ -345,6 +346,7 @@ function createApp({
           ...(playerClients ? ['--extractor-args', `youtube:player_client=${playerClients}`] : []),
           ...(jsRuntime ? ['--js-runtimes', jsRuntime, '--remote-components', 'ejs:github'] : []),
           ...(cookiesPath ? ['--cookies', cookiesPath] : []),
+          ...(!cookiesPath && cookiesFromBrowser ? ['--cookies-from-browser', cookiesFromBrowser] : []),
           '--',
           sourceUrl,
         ], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -792,6 +794,7 @@ function createApp({
           ...(playerClients ? ['--extractor-args', `youtube:player_client=${playerClients}`] : []),
           ...(jsRuntime ? ['--js-runtimes', jsRuntime, '--remote-components', 'ejs:github'] : []),
           ...(cookiesPath ? ['--cookies', cookiesPath] : []),
+          ...(!cookiesPath && cookiesFromBrowser ? ['--cookies-from-browser', cookiesFromBrowser] : []),
           '--',
           sourceUrl,
         ], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });

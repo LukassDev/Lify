@@ -10,7 +10,9 @@ export const LISTENING_SYNC_SQL = `
  CREATE UNIQUE INDEX listening_local_bucket ON listening_contributions(track_id,occurred_at) WHERE local=1;
  INSERT INTO listening_contributions SELECT lower(hex(randomblob(16))),track_id,occurred_at,seconds,plays,1 FROM listening_events;
  INSERT INTO realtime_documents SELECT 'listening',c.sync_id,${payload} FROM listening_contributions c JOIN tracks t ON t.id=c.track_id;
- INSERT INTO realtime_outbox SELECT kind,entity_key,payload,lower(hex(randomblob(16))) FROM realtime_documents WHERE kind='listening' AND (SELECT enabled FROM realtime_control WHERE id=1)=1;
+ -- Document triggers already enqueue these rows while sync is enabled.
+ -- INSERT OR IGNORE also covers databases where those triggers are absent.
+ INSERT OR IGNORE INTO realtime_outbox SELECT kind,entity_key,payload,lower(hex(randomblob(16))) FROM realtime_documents WHERE kind='listening' AND (SELECT enabled FROM realtime_control WHERE id=1)=1;
  CREATE TRIGGER listening_sync_insert AFTER INSERT ON listening_events WHEN (SELECT applying=0 FROM realtime_control WHERE id=1) BEGIN
  INSERT INTO listening_contributions VALUES(lower(hex(randomblob(16))),NEW.track_id,NEW.occurred_at,NEW.seconds,NEW.plays,1)
  ON CONFLICT(track_id,occurred_at) WHERE local=1 DO UPDATE SET seconds=seconds+NEW.seconds,plays=plays+NEW.plays;
